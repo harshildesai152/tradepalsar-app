@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+/*
+ * Trade Pulsar design system — strict white theme, premium blue accent.
+ * Every colour, radius and shadow used by components comes from these tokens.
+ * There is no dark theme by design.
+ */
+
+@theme {
+  --font-display: var(--font-sora), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jbmono), ui-monospace, SFMono-Regular, monospace;
+
+  /* Surfaces */
+  --color-canvas: #ffffff;
+  --color-surface: #f7f9fc;
+  --color-surface-2: #eef2f8;
+  --color-line: #e3e8f0;
+  --color-line-strong: #cfd7e3;
+
+  /* Ink */
+  --color-ink: #0b1b33;
+  --color-ink-2: #34445e;
+  --color-muted: #66758c;
+  --color-faint: #98a3b5;
+
+  /* Brand blue */
+  --color-brand-50: #eef4ff;
+  --color-brand-100: #dbe7ff;
+  --color-brand-200: #bcd2ff;
+  --color-brand-500: #2f6bff;
+  --color-brand-600: #1f55e6;
+  --color-brand-700: #1844bd;
+  --color-brand-900: #0d2566;
+
+  /* Status — used only for meaning, never decoration */
+  --color-buy: #0f8a5f;
+  --color-buy-bg: #e8f6f0;
+  --color-sell: #c8343f;
+  --color-sell-bg: #fdecee;
+  --color-warn: #a15c00;
+  --color-warn-bg: #fff4e0;
+  --color-info: #1f55e6;
+  --color-info-bg: #eef4ff;
+
+  /* Shape */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  --shadow-card: 0 1px 2px rgb(11 27 51 / 0.04), 0 1px 1px rgb(11 27 51 / 0.03);
+  --shadow-raised: 0 8px 24px -12px rgb(11 27 51 / 0.18), 0 2px 6px rgb(11 27 51 / 0.05);
+  --shadow-focus: 0 0 0 3px rgb(47 107 255 / 0.25);
+
+  --animate-in: tp-in 160ms ease-out;
+  --animate-pulse-dot: tp-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes tp-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes tp-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+html {
+  color-scheme: light;
+  -webkit-tap-highlight-color: transparent;
+}
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01", "tnum";
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+  border-radius: 8px;
+}
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+.scrollbar-thin { scrollbar-width: thin; scrollbar-color: var(--color-line-strong) transparent; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
