@@ -267,12 +267,12 @@ export function Modal({ open, onClose, title, children, footer, size = "md" }) {
   );
 }
 
-export function ConfirmDialog({ open, onClose, onConfirm, title, children, confirmLabel = "Confirm", tone = "primary", loading }) {
+export function ConfirmDialog({ open, onClose, onConfirm, title, children, confirmLabel = "Confirm", tone = "primary", loading, disabled }) {
   return (
     <Modal open={open} onClose={onClose} title={title} size="sm" footer={
       <>
         <Button variant="secondary" onClick={onClose} disabled={loading}>Cancel</Button>
-        <Button variant={tone === "danger" ? "danger" : "primary"} onClick={onConfirm} loading={loading}>{confirmLabel}</Button>
+        <Button variant={tone === "danger" ? "danger" : "primary"} onClick={onConfirm} loading={loading} disabled={disabled}>{confirmLabel}</Button>
       </>
     }>
       <div className="text-sm text-ink-2 leading-relaxed">{children}</div>
