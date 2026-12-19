@@ -27,7 +27,7 @@ function Attachment({ a }) {
   const url = useBlobUrl(a.id);
   if (a.content_type.startsWith("image/")) {
     return url ? (
-      <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={a.filename} className="max-h-64 max-w-full rounded-md border border-line object-contain" /></a>
+      <a href={url} target="_blank" rel="noreferrer">{/* eslint-disable-next-line @next/next/no-img-element -- blob URL from an authorised fetch */}<img src={url} alt={a.filename} className="max-h-64 max-w-full rounded-md border border-line object-contain" /></a>
     ) : <Skeleton className="h-40 w-56" />;
   }
   return (
@@ -258,7 +258,6 @@ export default function ConversationView({ id }) {
   if (state.error) return <ErrorState error={state.error} onRetry={load} />;
 
   const canPin = me.kind !== "client";
-  let lastDay = null;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-3 border-b border-line px-3 py-2.5 sm:px-4">
@@ -284,10 +283,9 @@ export default function ConversationView({ id }) {
       <div ref={scroller} onScroll={onScroll} className="flex-1 space-y-2.5 overflow-y-auto bg-surface/40 px-3 py-4 sm:px-5 scrollbar-thin" aria-live="polite">
         {hasMore && <div className="flex justify-center"><Button variant="secondary" size="sm" loading={state.older} onClick={older}>Load earlier messages</Button></div>}
         {!msgs.length && <p className="py-10 text-center text-sm text-muted">No messages yet. Say hello.</p>}
-        {msgs.map((m) => {
+        {msgs.map((m, i) => {
           const day = fmtDate(m.created_at);
-          const sep = day !== lastDay;
-          lastDay = day;
+          const sep = i === 0 || day !== fmtDate(msgs[i - 1].created_at);
           return (
             <div key={m.id}>
               {sep && <div className="my-3 flex justify-center"><span className="rounded-full bg-surface-2 px-3 py-0.5 text-[11.5px] text-muted">{day}</span></div>}

@@ -65,6 +65,7 @@ export default function MfaSetupPage() {
           <p className="font-medium text-ink">1. Scan this code with an authenticator app</p>
           <p className="mt-0.5 text-muted">Google Authenticator, Microsoft Authenticator, 1Password or similar.</p>
           <div className="mt-3 flex justify-center rounded-md border border-line bg-canvas p-3">
+            {/* eslint-disable-next-line @next/next/no-img-element -- generated data URL */}
             {qr ? <img src={qr} alt="Authenticator QR code" width={220} height={220} /> : <Skeleton className="size-[220px]" />}
           </div>
           {setup && (

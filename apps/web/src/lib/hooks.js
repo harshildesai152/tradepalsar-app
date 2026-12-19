@@ -41,7 +41,6 @@ export function useAction(fn) {
     } finally {
       setPending(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fn]);
   return { run, pending, error, setError };
 }
