@@ -1,0 +1,44 @@
+# Render Blueprint for the NEW Trade Pulsar app API only.
+# It does not touch the existing `tradepalsar` service. Nothing here is applied
+# automatically: a Render Blueprint is created only when the owner approves it.
+services:
+  - type: web
+    name: tradepulsar-app-api
+    runtime: python
+    rootDir: apps/api
+    plan: starter            # WebSockets + background workers need an always-on instance
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    preDeployCommand: alembic upgrade head
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /api/health
+    numInstances: 1          # realtime fan-out is in-process; keep one instance until a shared bus is added
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: PYTHON_VERSION
+        value: 3.13.1
+      - key: DATABASE_URL     # new Neon database/branch for this app, never the existing production DB
+        sync: false
+      - key: PUBLIC_APP_URL   # the new Vercel URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY   # Fernet key; generate locally, see .env.example
+        sync: false
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: lax
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
