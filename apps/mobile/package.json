@@ -1,0 +1,17 @@
+{
+  "name": "tradepulsar-mobile",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Android shell for the Trade Pulsar PWA (Capacitor). Loads the hosted web app; holds no business logic.",
+  "scripts": {
+    "sync": "cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.7.1",
+    "@capacitor/core": "^8.7.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.7.1",
+    "typescript": "^5.9.3"
+  }
+}

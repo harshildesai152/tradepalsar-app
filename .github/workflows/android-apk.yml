@@ -1,0 +1,45 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: "Web app URL the APK opens (https)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Check URL
+        env:
+          TP_APP_URL: ${{ inputs.app_url }}
+        run: |
+          case "$TP_APP_URL" in https://*) ;; *) echo "app_url must start with https://"; exit 1;; esac
+      - run: npm ci
+      - name: Sync web shell config
+        env:
+          TP_APP_URL: ${{ inputs.app_url }}
+        run: npx cap sync android
+      - name: Build debug APK
+        working-directory: apps/mobile/android
+        run: ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trade-pulsar-debug-apk
+          path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
