@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_JWT_SECRET = "dev-only-jwt-secret-change-me-0123456789abcdef"
@@ -57,6 +58,15 @@ class Settings(BaseSettings):
     auth_rate_window_seconds: int = 60
     message_rate_limit: int = 30
     message_rate_window_seconds: int = 10
+
+    @field_validator("database_url")
+    @classmethod
+    def _asyncpg_url(cls, v: str) -> str:
+        """Accept the plain postgres:// URLs that hosts hand out and use the asyncpg driver."""
+        for prefix in ("postgres://", "postgresql://"):
+            if v.startswith(prefix):
+                v = "postgresql+asyncpg://" + v[len(prefix):]
+        return v.replace("sslmode=require", "ssl=require")
 
     @property
     def cors_origin_list(self) -> list[str]:
