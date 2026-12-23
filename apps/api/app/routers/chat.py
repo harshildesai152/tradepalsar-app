@@ -5,18 +5,17 @@ from datetime import datetime
 import hashlib
 import uuid
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
 from app.config import get_settings
 from app.db import RLSContext, session_for
-from app.deps import Principal, api_error, client_ip, db_for, require_member
+from app.deps import Principal, api_error, db_for, require_member
 from app.services.chat import broker_side_ids, get_or_create_direct, member_ids, require_membership
-from app.services.common import RateLimiter, audit, enqueue, page_limit
+from app.services.common import RateLimiter, enqueue, page_limit
 from app.services.realtime import manager
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -279,8 +278,7 @@ async def pin(conv_id: uuid.UUID, msg_id: uuid.UUID, pinned: bool = True, p: Pri
         raise api_error(404, "NOT_FOUND", "Message not found.")
     msg.pinned_at, msg.pinned_by = (m.utcnow(), p.user_id) if pinned else (None, None)
     await s.commit()
-    users = [u for u in (await s.execute(select(m.ConversationMember.user_id).where(m.ConversationMember.conversation_id == conv.id))).scalars()]
-    await manager.publish_to_users(users, "message.pinned", {"conversation_id": str(conv.id), "message_id": str(msg.id), "pinned": pinned})
+    await manager.publish_to_users(await member_ids(s, conv.id), "message.pinned", {"conversation_id": str(conv.id), "message_id": str(msg.id), "pinned": pinned})
     return {"ok": True}
 
 

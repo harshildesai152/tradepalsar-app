@@ -131,7 +131,7 @@ export function createDesk(app, myId) {
     },
     "message.older": async (a) => {
       const id = await conversation(a);
-      const page = await get(`/api/desk/messages?conversation_id=${id}&before=${encodeURIComponent(iso(a.before))}`);
+      const page = await get(`/api/desk/messages?conversation_id=${id}&before=${encodeURIComponent(iso(a.before + 1))}`);
       return { ...remember({ messages: page.messages, older: true }), more: page.has_more };
     },
     "message.pin": async (a) => {
@@ -194,8 +194,12 @@ export function createDesk(app, myId) {
         try {
           if (wanted.length) { const d = await read(...wanted); if (!stopped) cb(d); }
           for (const id of ids) { const d = await latest(id); if (!stopped) cb(d); }
-        } catch {
-          /* offline: everything is read again when the socket reconnects */
+        } catch (e) {
+          // Offline or a server hiccup: ask again, so an update is never lost. Without access there is nothing to ask for.
+          if (stopped || e?.status === 401) return;
+          if (e?.status === 403) { cb({ denied: e.message }); return; }
+          want(wanted, null, 5000);
+          ids.forEach((id) => convs.add(id));
         }
       };
       // Several events close together (1,000 clients reading a post) become one request.

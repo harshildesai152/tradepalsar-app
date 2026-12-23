@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 (2026-12-23), fixes after a full review, not deployed
+
+- **Fixed, server and connection.** Older chat messages were added below the new ones; they now go to their own place. A quiet chat can load its old messages (before, it looked empty). An update was lost when one read failed; it is now asked for again. A client who is removed while the app is open no longer keeps seeing the trades. Form errors use plain words. Members removed from a channel no longer get its pin events.
+- **Fixed, rules.** A double tap can't send, save or raise the same thing twice. A stop loss moved past the entry price ends as "Trailing stop hit", not as a loss. A draft needs valid levels, in the demo as on the server. Notifications about a new client open My Clients, and complaints open the Complaints tab.
+- **Fixed, demo.** The clock jumped back to the morning after a while and trades ended early. It now runs at normal speed and only moves forward. A new day starts with fresh trades.
+- **Screens.** Dashboards show one line per trade. Finished trades show the exit price. Cut-off text, uneven boxes, hidden filters and the crowded phone bar are fixed; iPhones no longer zoom into fields. If one screen fails, the menu stays usable.
+- API tests: 76 to 77.
+
 ## 0.2.0 (2026-12-23), AP platform, not deployed
 
 - **AP verification.** Seven checks (identity, PAN, broker, exchange, AP registration, segments, broker's written approval to publish), each with a document, a reviewer's decision and a one-year validity. PAN and documents are encrypted; only a masked value is shown. A workspace opens when its base checks are approved. Changing the broker, registration number or segments sends the related checks back for review.

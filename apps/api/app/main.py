@@ -19,6 +19,24 @@ from app.services.outbox import worker_loop
 logger = logging.getLogger("tradepulsar")
 
 
+def plain_error(e: dict) -> str:
+    """A form error in words a person can act on. `field` in the answer still carries the exact name."""
+    names = [str(x) for x in e.get("loc", [])[1:] if not str(x).isdigit()]
+    label = (names[-1] if names else "request").replace("_", " ").removesuffix(" ids").removesuffix(" id").capitalize()
+    kind, ctx = e.get("type", ""), e.get("ctx") or {}
+    if kind == "value_error":
+        text = str(e.get("msg", "Invalid input")).removeprefix("Value error, ")
+        return f"{text[:1].upper()}{text[1:]}." if not names else f"{label}: {text}."
+    text = {
+        "missing": "is required", "string_too_short": f"needs at least {ctx.get('min_length')} characters",
+        "string_too_long": f"can have at most {ctx.get('max_length')} characters", "greater_than": f"must be more than {ctx.get('gt')}",
+        "greater_than_equal": f"must be at least {ctx.get('ge')}", "less_than_equal": f"can be at most {ctx.get('le')}",
+        "too_short": "must have at least one entry", "too_long": f"can have at most {ctx.get('max_length')} entries",
+        "decimal_max_places": f"can have at most {ctx.get('decimal_places')} decimals",
+    }.get(kind, "is not valid")
+    return f"{label} {text}."
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -63,8 +81,7 @@ def create_app() -> FastAPI:
     async def validation_handler(request: Request, exc: RequestValidationError):
         first = exc.errors()[0] if exc.errors() else {}
         field = ".".join(str(x) for x in first.get("loc", [])[1:]) or "request"
-        msg = str(first.get("msg", "Invalid input")).removeprefix("Value error, ")
-        return JSONResponse(status_code=422, content={"detail": {"code": "VALIDATION", "message": f"{field}: {msg}",
+        return JSONResponse(status_code=422, content={"detail": {"code": "VALIDATION", "message": plain_error(first),
                                                                   "field": field}})
 
     @app.exception_handler(Exception)

@@ -413,3 +413,14 @@ async def test_older_publish_form_still_works(client):
     assert t["label"] == "NIFTY 24500 CE" and t["pilot"] and t["category"] == "BROKER"
     async with session_for(RLSContext.system()) as s:
         assert (await s.execute(select(m.Signal.category))).scalar_one() == "BROKER"
+
+
+def test_form_errors_are_in_plain_words():
+    from app.main import plain_error
+
+    assert plain_error({"type": "greater_than", "loc": ("body", "entry"), "ctx": {"gt": 0}}) == "Entry must be more than 0."
+    assert plain_error({"type": "string_too_short", "loc": ("body", "full_name"), "ctx": {"min_length": 2}}) == "Full name needs at least 2 characters."
+    assert plain_error({"type": "too_short", "loc": ("body", "targets"), "ctx": {"min_length": 1}}) == "Targets must have at least one entry."
+    assert plain_error({"type": "value_error", "loc": ("body",), "msg": "Value error, choose the expiry"}) == "Choose the expiry."
+    assert plain_error({"type": "uuid_parsing", "loc": ("body", "channel_ids", 0)}) == "Channel is not valid."
+    assert plain_error({}) == "Request is not valid."

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * TRADE PULSAR: AP app, client app and verification review                v6
+ * TRADE PULSAR: AP app, client app and verification review                v7
  * ------------------------------------------------------------------
  *  <TradePulsar />                                  demo, saved in this browser only
  *  <TradePulsar app="ap" | "client" | "review" user backend feed onSignOut />   real accounts
@@ -79,8 +79,9 @@ const MARKET = {
   holidays: new Set(["2026-12-25", "2027-01-26"]),
   simulate: false, // true only in the demo
 };
-/** Demo clock: used only without a live feed, outside market hours. */
-const DEMO_SESSION = { enabled: true, startAt: 13 * 60 + 15, speed: 5 }; // 1 real second = 5 market seconds
+/** The demo day starts now if the market is open with time left, otherwise at 13:15. */
+const DEMO_START = 13 * 60 + 15;
+const DEMO_LATEST = 15 * 60;
 
 export function configureMarket({ instruments, holidays } = {}) {
   if (instruments?.length) {
@@ -104,26 +105,30 @@ const isTradingDay = (ms) => {
   const day = new Date(ms + IST_OFFSET).getUTCDay();
   return day !== 0 && day !== 6 && !MARKET.holidays.has(istDate(ms));
 };
-const inSession = (ms) => isTradingDay(ms) && istMins(ms) >= MARKET.open && istMins(ms) < MARKET.end;
-const simulating = () => MARKET.simulate && DEMO_SESSION.enabled && !inSession(Date.now());
 
-let demoAnchor = null;
-/** Current market time. Checked on every call, so the page moves between demo and real time by itself. */
-const marketNow = () => {
+let demoClock = null; // { real, market }: `market` was the demo time at the real time `real`
+const startDemoClock = (saved = 0) => {
   const real = Date.now();
-  if (!simulating()) {
-    demoAnchor = null;
-    return real;
+  const mins = istMins(real);
+  const today = isTradingDay(real) && mins >= MARKET.open && mins < DEMO_LATEST ? real : istMidnight(real) + DEMO_START * MIN;
+  demoClock = { real, market: Math.max(saved, today) };
+};
+/** Current market time. The demo clock only moves forward: after the session it goes to the next trading day. */
+const marketNow = () => {
+  if (!MARKET.simulate) return Date.now();
+  if (!demoClock) startDemoClock();
+  let day = istMidnight(demoClock.market);
+  let at = demoClock.market - day + Date.now() - demoClock.real;
+  while (at >= MARKET.end * MIN) {
+    at -= (MARKET.end - MARKET.open) * MIN;
+    day = nextTradingDay(day);
   }
-  if (!demoAnchor) demoAnchor = { realStart: real, startMins: DEMO_SESSION.startAt };
-  const span = MARKET.end - MARKET.open;
-  const elapsed = ((real - demoAnchor.realStart) / MIN) * DEMO_SESSION.speed;
-  return istMidnight(real) + (MARKET.open + ((demoAnchor.startMins - MARKET.open + elapsed) % span)) * MIN;
+  return day + at;
 };
 
 const marketPhase = (ms) => {
   const mins = istMins(ms);
-  if (!(simulating() || isTradingDay(ms)) || mins < MARKET.open || mins >= MARKET.end) return "closed";
+  if (!(MARKET.simulate || isTradingDay(ms)) || mins < MARKET.open || mins >= MARKET.end) return "closed";
   return mins >= MARKET.close ? "closing" : "open";
 };
 const fmtTime = (ms) =>
@@ -457,7 +462,7 @@ const signalDeadline = (t) => {
   const expiry = t.expiry ? expiryClose(t.expiry) : Infinity;
   if (t.holding === "Positional") return expiry;
   let day = istMidnight(t.publishedAt);
-  const usable = (simulating() || isTradingDay(day)) && t.publishedAt < day + MARKET.close * MIN;
+  const usable = (MARKET.simulate || isTradingDay(day)) && t.publishedAt < day + MARKET.close * MIN;
   if (!usable) day = nextTradingDay(day);
   if (t.holding === "BTST") day = nextTradingDay(day);
   return Math.min(expiry, day + MARKET.close * MIN);
@@ -476,6 +481,7 @@ const mergePatch = (state, patch) => {
     const known = new Set(next[coll].map((x) => x.id));
     const added = items.filter((x) => !known.has(x.id));
     next[coll] = OLDEST_FIRST.has(coll) ? [...kept, ...added] : [...added, ...kept];
+    if (coll === "messages") next[coll].sort((a, b) => a.at - b.at); // older pages and late arrivals go to their own place
   });
   return next;
 };
@@ -552,6 +558,9 @@ function run(state, actor, a, now = marketNow()) {
         rationale: (d.rationale || "").trim().slice(0, 500), category: d.category, channelIds: d.channelIds || [],
         status: "DRAFT", createdAt: old?.createdAt || now, history: old?.history || [],
       };
+      const bad = levelErrors(t);
+      need(!bad.length, bad[0]);
+      need(t.lots > 0, t.segment === "EQ" ? "Enter the quantity." : "Enter at least 1 lot.");
       if (a.type === "trade.save") {
         put("trades", { ...t, history: [...t.history, { at: now, by: who, type: "DRAFT", text: old ? "Draft changed" : "Draft saved", before: {} }] });
         break;
@@ -561,9 +570,6 @@ function run(state, actor, a, now = marketNow()) {
       need(ap.segments.includes(segmentCode(t)), `${SEGMENT_NAMES[segmentCode(t)]} is not in your approved segments.`);
       need(t.segment === "EQ" ? u.kind === "stock" : u.fno === t.exchange, "This instrument is not traded in that segment.");
       need(!t.expiry || expiryClose(t.expiry) > now, "This contract has expired.");
-      need(t.lots > 0, t.segment === "EQ" ? "Enter the quantity." : "Enter at least 1 lot.");
-      const bad = levelErrors(t);
-      need(!bad.length, bad[0]);
       need(t.rationale, "Add a reason for the trade.");
       need(t.channelIds.length, "Choose at least one channel.");
       t.channelIds.forEach((id) => {
@@ -813,7 +819,7 @@ function run(state, actor, a, now = marketNow()) {
       asClient();
       need(a.subject.trim() && a.text.trim(), "Fill in both boxes.");
       const g = put("grievances", { id: uid("GRV"), apId: me.apId, clientId: me.id, subject: a.subject.trim(), at: now, status: "open", thread: [{ by: me.name, at: now, text: a.text.trim() }] });
-      notify(me.apId, me.apId, "client", `Complaint from ${me.name}: ${g.subject}`, `g:${g.id}`);
+      notify(me.apId, me.apId, "complaint", `Complaint from ${me.name}: ${g.subject}`, `g:${g.id}`);
       put("audit", { id: uid("LOG"), apId: me.apId, at: now, by: me.name, text: `Complaint raised: ${g.subject}` });
       break;
     }
@@ -893,8 +899,13 @@ function Avatar({ text, icon, round }) {
 }
 
 const Badge = ({ cls = "muted", icon, children }) => <span className={`tp-badge ${cls}`}>{icon && <Icon name={icon} />}{children}</span>;
-const statusText = (t) => (t.status === "SL" && t.sl === t.entry ? "Exited at cost" : STATUS[t.status].label);
-const StatusBadge = ({ t }) => <Badge cls={t.status === "SL" && t.sl === t.entry ? "muted" : STATUS[t.status].cls} icon={STATUS[t.status].icon}>{statusText(t)}</Badge>;
+/** Label and colour of a trade. A stop loss moved past the entry price ends the trade in profit, so it is not shown as a loss. */
+const statusOf = (t) => {
+  const kept = t.status === "SL" ? (t.sl - t.entry) * dirOf(t) : -1;
+  if (kept > 0) return { label: "Trailing stop hit", cls: "win", icon: "check" };
+  return kept === 0 ? { label: "Exited at cost", cls: "muted", icon: "check" } : STATUS[t.status];
+};
+const StatusBadge = ({ t }) => { const { label, cls, icon } = statusOf(t); return <Badge cls={cls} icon={icon}>{label}</Badge>; };
 const Empty = ({ icon = "inbox0", title, children }) => <div className="tp-empty"><span><Icon name={icon} /></span><h3>{title}</h3>{children && <p>{children}</p>}</div>;
 const Card = ({ title, action, children, className = "" }) => (
   <section className={`tp-card ${className}`}>{title && <header><h2>{title}</h2>{action}</header>}{children}</section>
@@ -908,8 +919,8 @@ const Segmented = ({ value, options, onChange, label }) => (
 const Filters = ({ value, options, onChange }) => (
   <div className="tp-filters">{options.map(([id, text, n]) => <button key={id} aria-pressed={value === id} className={value === id ? "on" : ""} onClick={() => onChange(id)}>{text}{n != null && <i>{n}</i>}</button>)}</div>
 );
-const SearchBox = ({ value, onChange, placeholder }) => (
-  <div className="tp-search"><Icon name="search" /><input value={value} placeholder={placeholder} aria-label={placeholder} onChange={(ev) => onChange(ev.target.value)} />
+const SearchBox = ({ value, onChange, placeholder, autoFocus }) => (
+  <div className="tp-search"><Icon name="search" /><input value={value} placeholder={placeholder} aria-label={placeholder} autoFocus={autoFocus} onChange={(ev) => onChange(ev.target.value)} />
     {value && <button onClick={() => onChange("")} aria-label="Clear search"><Icon name="x" /></button>}</div>
 );
 
@@ -1074,6 +1085,16 @@ function PnlCell({ t, total }) {
 /** Without a price feed there is nothing live to show, only a result once it is fully recorded */
 function LiveRow({ t, total }) {
   const { manual } = useApp();
+  if (isDone(t)) {
+    if (!t.activatedAt) return null; // the status already says that the entry was not reached
+    const exit = remaining(t) === 0 ? t.bookings.reduce((sum, b) => sum + b.part * b.price, 0) : null;
+    return (
+      <div className="tp-live">
+        <div className="tp-ltp"><span>{t.bookings.length > 1 ? "Average exit" : "Exit price"}</span><b className={exit == null ? "off" : ""}>{exit == null ? "Not recorded" : num(exit)}</b><small>{fmtWhen(t.closedAt)}</small></div>
+        <PnlCell t={t} total={total} />
+      </div>
+    );
+  }
   if (manual) return perUnit(t) == null ? null : <div className="tp-live end"><PnlCell t={t} total={total} /></div>;
   return <div className="tp-live"><LivePrice c={t} /><PnlCell t={t} total={total} /></div>;
 }
@@ -1094,18 +1115,20 @@ const Timeline = ({ items }) => (
 function Levels({ t }) {
   const pct = (v) => { const p = ((v - t.entry) / t.entry) * 100; return `${p > 0 ? "+" : p < 0 ? "−" : ""}${Math.abs(p).toFixed(1)}%`; };
   return (
-    <div className="tp-levels">
+    <div className="tp-fit"><div className="tp-levels">
       <div className="entry"><span>Entry</span><b>{num(t.entry)}</b></div>
       <div className="sl"><span>Stop loss</span><b>{num(t.sl)}</b><small>{t.sl === t.entry ? "At cost" : pct(t.sl)}</small></div>
       {t.targets.map((x, i) => <div key={i} className="tp"><span>Target {i + 1}{i < t.hits && <Icon name="check" />}</span><b>{num(x)}</b><small>{i < t.hits ? "Hit" : pct(x)}</small></div>)}
-    </div>
+    </div></div>
   );
 }
 
 const TradeCard = React.memo(function TradeCard({ t, channelNames, forAp, children }) {
   const [open, setOpen] = useState(false);
+  const tags = channelNames?.length > 0;
+  const updates = t.history.length > 0 && <button className="tp-btn quiet" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="history" /> {open ? "Hide updates" : plural(t.history.length, "update")}</button>;
   return (
-    <article className={`tp-trade ${STATUS[t.status].cls}`}>
+    <article className={`tp-trade ${statusOf(t).cls}`}>
       <header>
         <Avatar text={t.symbol} />
         <div className="ttl"><h3>{contractLabel(t)}</h3><small>{t.holding}, {t.segment === "EQ" ? `${num(t.lots, 0)} shares` : `${plural(t.lots, "lot")} (${num(unitsOf(t), 0)} qty)`}</small></div>
@@ -1116,15 +1139,44 @@ const TradeCard = React.memo(function TradeCard({ t, channelNames, forAp, childr
       <Levels t={t} />
       <LiveRow t={t} total={forAp} />
       {t.rationale && <p>{t.rationale}</p>}
-      {channelNames?.length > 0 && <div className="tp-tags">{channelNames.map((n) => <span key={n}>{n}</span>)}</div>}
-      <div className="tp-actions">
-        {children}
-        {t.history.length > 0 && <button className="tp-btn quiet" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="history" /> {open ? "Hide updates" : plural(t.history.length, "update")}</button>}
-      </div>
+      {tags && <div className="tp-meta"><div className="tp-tags">{channelNames.map((n) => <span key={n}>{n}</span>)}</div>{updates}</div>}
+      {(children || !tags) && <div className="tp-actions">{children}{!tags && updates}</div>}
       {open && <Timeline items={[...t.history].reverse()} />}
     </article>
   );
 });
+
+/** One line per trade for the dashboards. The full card is one tap away. */
+function TradeRow({ t, onOpen }) {
+  const { manual } = useApp();
+  const { q, live } = useQuote(t);
+  const p = perUnit(t, live ? q?.ltp : null);
+  const next = t.targets[t.hits];
+  return (
+    <li><button onClick={onOpen}>
+      <Avatar text={t.symbol} />
+      <span className="tx"><b>{contractLabel(t)}</b><small>Entry {num(t.entry)}, SL {num(t.sl)}{next > 0 && `, T${t.hits + 1} ${num(next)}`}</small></span>
+      <span className="st"><span className={`tp-side ${t.side.toLowerCase()}`}>{t.side}</span><StatusBadge t={t} /></span>
+      {!manual && <span className="rt"><b className={live ? "" : "off"}>{q ? num(q.ltp) : "—"}</b><small className={p == null ? "" : p >= 0 ? "pos" : "neg"}>{p == null ? (t.activatedAt ? "P&L not available" : "No entry yet") : signed(p)}</small></span>}
+    </button></li>
+  );
+}
+const TradeRows = ({ trades, onOpen, empty }) => (
+  <Card title="Live trades" action={trades.length > 0 && <button className="tp-btn quiet" onClick={onOpen}>See all {trades.length}</button>}>
+    {trades.length === 0 ? empty : <ul className="tp-rows">{trades.slice(0, 5).map((t) => <TradeRow key={t.id} t={t} onOpen={onOpen} />)}</ul>}
+  </Card>
+);
+
+/** Keeps the menu usable if one screen fails, instead of a blank page */
+class Safe extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error) { console.error(error); }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <Card><Empty icon="alert" title="This screen could not be shown">Your data is safe. Try again, or open another screen.</Empty><div className="tp-center"><button className="tp-btn primary" onClick={() => { this.props.onRetry?.(); this.setState({ failed: false }); }}>{this.props.onRetry ? "Clear demo and restart" : "Try again"}</button></div></Card>;
+  }
+}
 
 /* ---- chat ---- */
 const MAX_IMAGE = 1200; // px
@@ -1158,6 +1210,7 @@ function useFill(ref) {
   }, [ref]);
 }
 
+const QUIET = { onError: () => {} }; // background marks: a failed one is not the reader's problem
 const previewOf = (m) => (!m ? "No messages yet" : m.text || (m.image || m.file?.image ? "Photo" : m.file?.name || ""));
 
 /** Files need the signed-in session, so they are fetched, not linked */
@@ -1183,7 +1236,7 @@ function ChatFile({ file }) {
 
 function TradeMini({ t, onAsk }) {
   return (
-    <div className={`tp-mini ${STATUS[t.status].cls}`}>
+    <div className={`tp-mini ${statusOf(t).cls}`}>
       <div className="hd"><span className={`tp-side ${t.side.toLowerCase()}`}>{t.side}</span><b>{contractLabel(t)}</b><StatusBadge t={t} /></div>
       <Levels t={t} />
       <LiveRow t={t} />
@@ -1204,6 +1257,7 @@ function Thread({ older, title, sub, headerActions, messages, meId, nameOf, trad
   const [image, setImage] = useState(null);
   const [announce, setAnnounce] = useState(false);
   const [find, setFind] = useState("");
+  const [finding, setFinding] = useState(false);
   const [reply, setReply] = useState(null);
   const [busy, setBusy] = useState(false);
   const body = useRef(null);
@@ -1219,7 +1273,7 @@ function Thread({ older, title, sub, headerActions, messages, meId, nameOf, trad
   }, [last?.id, last?.from, meId]);
 
   const unseen = messages.filter((m) => m.from !== meId && !m.read.includes(meId)).map((m) => m.id).join(",");
-  useEffect(() => { if (unseen) act({ type: "message.seen", field: "read", ids: unseen.split(",") }); }, [unseen, act]);
+  useEffect(() => { if (unseen) act({ type: "message.seen", field: "read", ids: unseen.split(",") }, QUIET); }, [unseen, act]);
 
   const q = find.trim().toLowerCase();
   const shown = q ? messages.filter((m) => `${m.text || ""} ${m.tradeId && trades.get(m.tradeId) ? contractLabel(trades.get(m.tradeId)) : ""}`.toLowerCase().includes(q)) : messages;
@@ -1228,14 +1282,17 @@ function Thread({ older, title, sub, headerActions, messages, meId, nameOf, trad
 
   const [noMore, setNoMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const loadOlder = async () => {
+  const loadOlder = async (quiet) => {
     const b = body.current;
     const fromEnd = b.scrollHeight - b.scrollTop;
     setLoadingOlder(true);
-    const ok = await act({ type: "message.older", ...older, before: messages[0].at }, { onResult: (r) => setNoMore(!r?.more) });
+    const ok = await act({ type: "message.older", ...older, before: messages[0]?.at ?? Date.now() }, { onResult: (r) => setNoMore(!r?.more), ...(quiet && { onError: () => {} }) });
     setLoadingOlder(false);
     if (ok) requestAnimationFrame(() => { b.scrollTop = b.scrollHeight - fromEnd; }); // keep the reader's place
   };
+  // The first load holds recent messages only, so a quiet chat asks for its older ones when it is opened.
+  const short = Boolean(older) && messages.length < 30;
+  useEffect(() => { if (short) loadOlder(true); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pickImage = async (ev) => {
     const f = ev.target.files[0];
@@ -1259,12 +1316,15 @@ function Thread({ older, title, sub, headerActions, messages, meId, nameOf, trad
       <header>
         <button className="back" onClick={onBack} aria-label="Back to list"><Icon name="back" /></button>
         <div className="ttl"><h2>{title}</h2><small>{sub}</small></div>
-        <SearchBox value={find} onChange={setFind} placeholder="Search messages" />
-        {headerActions}
+        <div className="tp-icons">
+          <button className={finding ? "on" : ""} aria-pressed={finding} onClick={() => { setFinding(!finding); setFind(""); }} aria-label="Search messages" title="Search messages"><Icon name="search" /></button>
+          {headerActions}
+        </div>
       </header>
+      {finding && <div className="tp-find"><SearchBox autoFocus value={find} onChange={setFind} placeholder="Find in this chat" /></div>}
       {pinned && <div className="tp-pinned"><Icon name="pin" /><span>{previewOf(pinned)}</span>{onPin && <button onClick={() => onPin(pinned.id)} aria-label="Unpin"><Icon name="x" /></button>}</div>}
       <div className="body" ref={body}>
-        {older && !noMore && messages.length >= 30 && !q && <div className="tp-center"><button className="tp-btn quiet" disabled={loadingOlder} onClick={loadOlder}>{loadingOlder ? "Loading" : "Load older messages"}</button></div>}
+        {older && !noMore && messages.length > 0 && !q && <div className="tp-center"><button className="tp-btn quiet" disabled={loadingOlder} onClick={() => loadOlder()}>{loadingOlder ? "Loading" : "Load older messages"}</button></div>}
         {shown.length === 0 && <Empty title={q ? "No matches" : "No messages yet"} />}
         {shown.map((m) => {
           const own = m.from === meId;
@@ -1378,7 +1438,7 @@ function TradeHistory({ trades, channelNames, forAp }) {
   const done = trades.filter(isDone);
   const term = q.trim().toUpperCase();
   const shown = done.filter((t) => (f === "ALL" || t.status === f) && contractLabel(t).includes(term)).sort((a, b) => b.closedAt - a.closedAt);
-  const options = [["ALL", "All", done.length], ...["TARGET", "SL", "CLOSED", "EXPIRED", "CANCELLED"].map((k) => [k, STATUS[k].label, done.filter((t) => t.status === k).length])];
+  const options = [["ALL", "All", done.length], ...["TARGET", "SL", "CLOSED", "EXPIRED", "CANCELLED"].map((k) => [k, STATUS[k].label, done.filter((t) => t.status === k).length]).filter(([k, , n]) => n > 0 || k === f)];
   return (
     <>
       <div className="tp-bar"><Filters value={f} options={options} onChange={setF} /><SearchBox value={q} onChange={setQ} placeholder="Search trades" /></div>
@@ -1403,7 +1463,7 @@ function PushOptions() {
   ));
 }
 
-const NOTICE_ICONS = { trade: "active", channel: "channels", reply: "inbox", client: "user", verify: "shield" };
+const NOTICE_ICONS = { trade: "active", channel: "channels", reply: "inbox", client: "user", verify: "shield", complaint: "alert" };
 function Notifications({ notices, onOpen, muted = [], muteOptions }) {
   const { act, backend, toast } = useApp();
   const unread = notices.filter((n) => !n.read).length;
@@ -1451,7 +1511,7 @@ function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, foo
   const quick = nav.filter((n) => n.quick);
   const link = (n, short) => (
     <button key={n.id} className={n.id === page ? "on" : ""} aria-current={n.id === page ? "page" : undefined} onClick={() => go(n.id)}>
-      <Icon name={n.icon} /><span>{(short === true && n.short) || n.label}</span>{n.count > 0 && <i>{n.count > 99 ? "99+" : n.count}</i>}
+      <Icon name={n.icon} /><span>{(short === true && n.short) || n.label}</span>{n.count > 0 && <i className={n.soft ? "soft" : ""}>{n.count > 99 ? "99+" : n.count}</i>}
     </button>
   );
   return (
@@ -1469,7 +1529,7 @@ function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, foo
           <div><LinkPill /><FeedPill /><MarketPill now={now} /><button className="tp-bell" aria-label={`Notifications, ${bell} new`} onClick={() => go("alerts")}><Icon name="bell" />{bell > 0 && <i>{bell}</i>}</button></div>
         </header>
         {!m.live && m.status !== "connecting" && <p className="tp-banner"><Icon name="alert" /> {m.delayed ? "Prices are delayed, not live. Trades won't update from them." : m.status === "none" ? (manualNote || "Live prices are not connected yet.") : "Live prices have stopped. Showing the last known prices in grey until the connection is back."}</p>}
-        {children}
+        <Safe key={page}>{children}</Safe>
       </main>
       <nav className="tp-bottom-nav" aria-label="Quick">
         {quick.map((n) => link(n, true))}
@@ -1518,7 +1578,7 @@ function InstrumentPicker({ value, onChange, segment }) {
 }
 
 const PriceInput = ({ value, onChange, tone, ...rest }) => (
-  <span className={`tp-price ${tone || ""}`}>₹<input {...rest} type="number" step="0.05" min="0" inputMode="decimal" value={value} onWheel={(ev) => ev.currentTarget.blur()}
+  <span className={`tp-price ${tone || ""}`}><i>₹</i><input {...rest} type="number" step="0.05" min="0" inputMode="decimal" value={value} onWheel={(ev) => ev.currentTarget.blur()}
     onChange={(ev) => onChange(ev.target.value)} onBlur={() => Number(value) > 0 && onChange(tick(value).toFixed(2))} /></span>
 );
 
@@ -1614,7 +1674,7 @@ function PublishTrade({ view, draft, go }) {
         {f.segment === "EQ" && <Field label="Exchange"><Segmented label="Exchange" value={exchange} options={u.exchanges.map((x) => [x, x])} onChange={(x) => set({ exchange: x })} /></Field>}
         {f.segment !== "EQ" && (
           <div className="tp-row">
-            <Field label="Expiry"><select value={expiry || ""} onChange={(ev) => set({ expiry: ev.target.value })}>{expiries.map((x) => <option key={x} value={x}>{fmtExpiry(x)} ({plural(daysTo(x), "day")})</option>)}</select></Field>
+            <Field label="Expiry"><select value={expiry || ""} onChange={(ev) => set({ expiry: ev.target.value })}>{expiries.map((x) => <option key={x} value={x}>{fmtExpiry(x)} ({daysTo(x) ? `${daysTo(x)}d` : "today"})</option>)}</select></Field>
             {f.segment === "OPT" && <Field label="Strike">{spot ? <select value={strike || ""} onChange={(ev) => set({ strike: Number(ev.target.value) })}>{strikes.map((k) => <option key={k} value={k}>{k}{k === atmStrike(u, spot) ? " (ATM)" : ""}</option>)}</select>
               : <input inputMode="decimal" maxLength={9} value={f.strike ?? ""} placeholder="26000" onChange={(ev) => set({ strike: ev.target.value.replace(/[^\d.]/g, "") })} />}</Field>}
           </div>
@@ -1635,9 +1695,9 @@ function PublishTrade({ view, draft, go }) {
           <Field label="Stop loss"><PriceInput aria-label="Stop loss" tone="sl" value={f.sl} onChange={(sl) => { set({ sl }); setPreset(null); }} /></Field>
         </div>
         <div className="tp-row three">
-          {[0, 1, 2].map((i) => <Field key={i} label={`Target ${i + 1}`} hint={i ? "optional" : ""}><PriceInput aria-label={`Target ${i + 1}`} tone="tp" value={f.targets[i]} onChange={(v) => { set({ targets: f.targets.map((x, n) => (n === i ? v : x)) }); setPreset(null); }} /></Field>)}
+          {[0, 1, 2].map((i) => <Field key={i} label={`Target ${i + 1}`}><PriceInput aria-label={`Target ${i + 1}`} tone="tp" placeholder={i ? "Optional" : ""} value={f.targets[i]} onChange={(v) => { set({ targets: f.targets.map((x, n) => (n === i ? v : x)) }); setPreset(null); }} /></Field>)}
         </div>
-        <div className="tp-presets"><span>Quick levels</span>{LEVEL_PRESETS[f.segment].map((p, i) => <button key={p} className={preset === i ? "on" : ""} onClick={() => applyPreset(i)}>SL {p}%</button>)}
+        <div className="tp-presets" role="group" aria-label="Quick levels">{LEVEL_PRESETS[f.segment].map((p, i) => <button key={p} className={preset === i ? "on" : ""} onClick={() => applyPreset(i)}>SL {p}%</button>)}
           {!manual && <button disabled={!ltp} onClick={() => { set({ entry: ltp.toFixed(2) }); applyPreset(preset ?? 1, ltp); }}><Icon name="reset" /> Use LTP</button>}</div>
         <dl className="tp-facts">
           <div><dt>Risk : reward</dt><dd>{trade.targets.length ? `1 : ${riskReward(trade).toFixed(2)}` : "—"}</dd></div>
@@ -1815,11 +1875,11 @@ function ApChannels({ view, tradeMap, initial }) {
             lock={ch.archived ? "This channel is archived." : can(view.ap, ch.category, now) ? null : "Complete your verification to post here."}
             readInfo={(m) => `Read by ${m.readCount ?? m.read.length} of ${ch.memberIds.length}`}
             onPin={(id) => act({ type: "message.pin", id })} send={(p) => act({ type: "message.send", channelId: ch.id, ...p })}
-            headerActions={<div className="tp-icons">
+            headerActions={<>
               <button onClick={() => setModal("members")} aria-label="Members" title="Members"><Icon name="clients" /></button>
               <button onClick={() => setModal("edit")} aria-label="Edit channel" title="Edit channel"><Icon name="edit" /></button>
               <button onClick={async () => { if (await act({ type: "channel.archive", id: ch.id })) { toast(ch.archived ? "Channel restored" : "Channel archived"); setSel(null); } }} aria-label={ch.archived ? "Restore" : "Archive"} title={ch.archived ? "Restore" : "Archive"}><Icon name="archive" /></button>
-            </div>} />
+            </>} />
         )}
       </ChatLayout>
       {(modal === "new" || (modal === "edit" && ch)) && <ChannelForm view={view} channel={modal === "edit" ? ch : null} onClose={() => setModal(null)} />}
@@ -1853,10 +1913,10 @@ function Inbox({ view, tradeMap, initial }) {
         <Thread key={r.c.id} title={r.c.name} sub={r.c.status === "active" ? `Last seen ${fmtWhen(r.c.lastSeen)}` : "No longer connected"} meId={view.ap.id} nameOf={() => r.c.name} trades={tradeMap} messages={r.own} older={backend && { clientId: r.c.id }} readInfo={info} onBack={() => setSel(null)}
           lock={r.c.status !== "active" ? "This client is no longer connected." : can(view.ap, "OPERATIONAL", now) ? null : "Complete your verification to message clients."}
           send={(p) => act({ type: "message.send", clientId: r.c.id, ...p, announcement: false })}
-          headerActions={<div className="tp-icons">
+          headerActions={<>
             <button className={r.convo.important ? "on" : ""} aria-pressed={Boolean(r.convo.important)} onClick={() => act({ type: "convo.flag", clientId: r.c.id, flag: "important" })} aria-label="Important" title="Important"><Icon name="star" /></button>
             <button className={r.convo.resolved ? "on" : ""} aria-pressed={Boolean(r.convo.resolved)} onClick={() => act({ type: "convo.flag", clientId: r.c.id, flag: "resolved" })} aria-label="Resolved" title="Resolved"><Icon name="check" /></button>
-          </div>} />
+          </>} />
       )}
     </ChatLayout>
   );
@@ -1877,7 +1937,7 @@ function MyClients({ view, go }) {
   return (
     <>
       <Card title="Invite clients">
-        {verified ? <div className="tp-invite"><code>{view.ap.inviteCode}</code><button className="tp-btn" onClick={() => copy(view.ap.inviteCode)}><Icon name="copy" /> Copy code</button><button className="tp-btn" onClick={() => copy(link)}><Icon name="copy" /> Copy link</button>
+        {verified ? <div className="tp-invite"><code>{view.ap.inviteCode}</code><button className="tp-btn" onClick={() => copy(view.ap.inviteCode)}><Icon name="copy" /> Copy code</button>{backend && <button className="tp-btn" onClick={() => copy(link)}><Icon name="copy" /> Copy link</button>}
           <ConfirmButton confirm="Old code will stop working" onConfirm={() => act({ type: "invite.new" })}><Icon name="reset" /> New code</ConfirmButton></div>
           : <p className="tp-note">You can invite clients after your verification is approved.</p>}
       </Card>
@@ -1986,10 +2046,10 @@ function Complaints({ items, onReply }) {
   ));
 }
 
-function Compliance({ view }) {
+function Compliance({ view, initialTab = "checks" }) {
   const { act, now } = useApp();
   const { ap } = view;
-  const [tab, setTab] = useState("checks");
+  const [tab, setTab] = useState(initialTab);
   const [step, setStep] = useState(null);
   const [edit, setEdit] = useState(false);
   const steps = stepsFor(ap);
@@ -2004,7 +2064,7 @@ function Compliance({ view }) {
               {steps.map((s) => {
                 const st = stepState(ap, s, now);
                 const c = ap.checks[s];
-                return <li key={s}><div className="tx"><b>{STEPS[s].label}</b><small>{c ? `${c.value}, ${c.docName}` : "Not sent yet"}{st === "approved" && `, valid till ${istDate(c.validTill)}`}</small>{c?.note && <small className={st === "rejected" ? "neg" : ""}>{c.note}</small>}</div>
+                return <li key={s}><div className="tx"><b>{STEPS[s].label}</b><small>{c ? `${c.value}, ${c.docName}` : "Not sent yet"}{st === "approved" && `, valid till ${fmtDay(c.validTill)} ${istDate(c.validTill).slice(0, 4)}`}</small>{c?.note && <small className={st === "rejected" ? "neg" : ""}>{c.note}</small>}</div>
                   <Badge cls={CHECK_TEXT[st][0]}>{CHECK_TEXT[st][1]}</Badge>{["missing", "rejected", "expired"].includes(st) && <button className="tp-btn" onClick={() => setStep(s)}><Icon name="upload" /> Send</button>}</li>;
               })}
             </ul>
@@ -2044,13 +2104,16 @@ function ApApp({ state, apId }) {
   const channelUnread = view.messages.filter((m) => m.channelId && m.from !== ap.id && !m.read.includes(ap.id)).length;
   const verified = isVerified(ap, now);
   const nav = [
-    { id: "home", label: "Overview", icon: "home", quick: true }, { id: "publish", label: "Publish Trade", short: "Publish", icon: "publish", quick: true }, { id: "active", label: "Active Trades", short: "Active", icon: "active", count: live.length, quick: true },
+    { id: "home", label: "Overview", icon: "home", quick: true }, { id: "publish", label: "Publish Trade", short: "Publish", icon: "publish", quick: true }, { id: "active", label: "Active Trades", short: "Active", icon: "active", count: live.length, soft: true, quick: true },
     { id: "channels", label: "My Channels", icon: "channels", count: channelUnread }, { id: "inbox", label: "Client Messages", short: "Messages", icon: "inbox", count: dmUnread, quick: true }, { id: "clients", label: "My Clients", icon: "clients", count: view.clients.filter((c) => c.status === "pending").length },
     { id: "history", label: "Trade History", icon: "history" }, { id: "market", label: "Market Watch", icon: "market" }, { id: "alerts", label: "Notifications", icon: "bell", count: alerts },
     { id: "analytics", label: "Analytics", icon: "analytics" }, { id: "compliance", label: "Compliance", icon: "shield", count: view.grievances.filter((g) => g.status === "open").length }, { id: "settings", label: "Settings", icon: "settings" },
   ];
   const names = (t) => t.channelIds.map((id) => view.channels.find((c) => c.id === id)?.name).filter(Boolean);
-  const openNotice = (n) => go(n.type === "verify" ? "compliance" : n.clientId ? "inbox" : n.channelId ? "channels" : n.tradeId ? (live.some((t) => t.id === n.tradeId) ? "active" : "history") : "compliance", { clientId: n.clientId, channelId: n.channelId });
+  const openNotice = (n) => {
+    const to = { verify: "compliance", complaint: "compliance", client: "clients" }[n.type] || (n.clientId ? "inbox" : n.channelId ? "channels" : n.tradeId && live.some((t) => t.id === n.tradeId) ? "active" : "history");
+    go(to, { clientId: n.clientId, channelId: n.channelId, tab: n.type === "complaint" ? "complaints" : undefined });
+  };
   const { page } = route;
   return (
     <Shell brand="Authorised Person" manualNote="Live prices are not connected. Record entry, targets and stop loss yourself in Active Trades." nav={nav} page={page} setPage={go} bell={alerts} now={now}
@@ -2065,8 +2128,8 @@ function ApApp({ state, apId }) {
             <Tile tone="grey" icon="channels" label="Channels" value={view.channels.filter((c) => !c.archived).length} note="Private to your clients" onClick={() => go("channels")} />
           </div>
           <div className="tp-cols">
-            <div><h2 className="tp-h">Live trades</h2>{live.length === 0 ? <Card><Empty icon="active" title="No live trades"><button className="tp-btn primary" onClick={() => go("publish")}>Publish a trade</button></Empty></Card> : <div className="tp-grid one">{live.slice(0, 3).map((t) => <TradeCard key={t.id} t={t} forAp channelNames={names(t)} />)}</div>}</div>
-            <Card title="Latest activity"><ol className="tp-timeline">{view.audit.slice(0, 8).map((x) => <li key={x.id}><time>{fmtWhen(x.at)}</time><div><b>{x.text}</b></div></li>)}</ol></Card>
+            <TradeRows trades={live} onOpen={() => go("active")} empty={<Empty icon="active" title="No live trades"><button className="tp-btn primary" onClick={() => go("publish")}>Publish a trade</button></Empty>} />
+            <Card title="Latest activity"><ol className="tp-timeline">{view.audit.slice(0, 6).map((x) => <li key={x.id}><time>{fmtWhen(x.at)}</time><div><b>{x.text}</b></div></li>)}</ol></Card>
           </div>
         </>
       )}
@@ -2079,7 +2142,7 @@ function ApApp({ state, apId }) {
       {page === "market" && <MarketWatch />}
       {page === "alerts" && <Notifications notices={view.notices} muted={ap.muted} onOpen={openNotice} muteOptions={[["reply", "Client messages"], ["channel", "Posts in channels"], ["client", "New clients"]]} />}
       {page === "analytics" && <Analytics view={view} />}
-      {page === "compliance" && <Compliance view={view} />}
+      {page === "compliance" && <Compliance key={route.tab || "checks"} view={view} initialTab={route.tab} />}
       {page === "settings" && <Card title="Account"><dl className="tp-details"><div><dt>Name</dt><dd>{ap.name}</dd></div><div><dt>Broker</dt><dd>{ap.broker || "—"}</dd></div><div><dt>Invitation code</dt><dd>{verified ? ap.inviteCode : "After verification"}</dd></div><div><dt>Records</dt><dd>Messages, trades and activity are kept. They can&apos;t be deleted from the app.</dd></div></dl>
         <div className="tp-foot start"><button className="tp-btn" onClick={() => go("compliance")}>Registration details</button><button className="tp-btn" onClick={() => go("alerts")}>Notification settings</button></div></Card>}
     </Shell>
@@ -2175,7 +2238,7 @@ function ClientApp({ state, clientId }) {
   const [route, setRoute] = useState({ page: startPage || "home" });
   const go = useCallback((page, params = {}) => setRoute({ page, ...params }), []);
   const undelivered = (view?.messages || []).filter((m) => m.from !== clientId && !m.delivered.includes(clientId)).map((m) => m.id).join(",");
-  useEffect(() => { if (undelivered) act({ type: "message.seen", field: "delivered", ids: undelivered.split(",") }); }, [undelivered, act]);
+  useEffect(() => { if (undelivered) act({ type: "message.seen", field: "delivered", ids: undelivered.split(",") }, QUIET); }, [undelivered, act]);
   if (!view) return <Empty icon="lock" title="No client account found" />;
   const live = view.trades.filter(isLiveTrade);
   const unreadIn = (test) => view.messages.filter((m) => test(m) && m.from !== view.me.id && !m.read.includes(view.me.id)).length;
@@ -2184,7 +2247,7 @@ function ClientApp({ state, clientId }) {
   const alerts = view.notices.filter((n) => !n.read).length;
   const ask = (t) => go("chat", { tradeId: t.id });
   const nav = [
-    { id: "home", label: "Dashboard", short: "Home", icon: "home", quick: true }, { id: "trades", label: "Live Trades", short: "Trades", icon: "active", count: live.length, quick: true }, { id: "channels", label: "Channels", icon: "channels", count: chUnread, quick: true },
+    { id: "home", label: "Dashboard", short: "Home", icon: "home", quick: true }, { id: "trades", label: "Live Trades", short: "Trades", icon: "active", count: live.length, soft: true, quick: true }, { id: "channels", label: "Channels", icon: "channels", count: chUnread, quick: true },
     { id: "chat", label: "Personal Chat", short: "Chat", icon: "inbox", count: dmUnread, quick: true }, { id: "ap", label: "My AP", icon: "shield" }, { id: "market", label: "Market Watch", icon: "market" }, { id: "history", label: "Trade History", icon: "history" },
     { id: "alerts", label: "Notifications", icon: "bell", count: alerts }, { id: "account", label: "Account", icon: "settings" },
   ];
@@ -2205,7 +2268,7 @@ function ClientApp({ state, clientId }) {
           </div>
           {announcements.length > 0 && <Card title="Announcements"><ul className="tp-list">{announcements.map((m) => <li key={m.id}><button onClick={() => go("channels", { channelId: m.channelId })}><span className="ic"><Icon name="megaphone" /></span><span className="tx"><b>{previewOf(m)}</b><small>{fmtWhen(m.at)}</small></span></button></li>)}</ul></Card>}
           <div className="tp-cols">
-            <div><h2 className="tp-h">Live trades</h2>{live.length === 0 ? <Card><Empty icon="active" title="No live trades right now">You will get a notification when your AP publishes one.</Empty></Card> : <div className="tp-grid one">{live.slice(0, 3).map((t) => <TradeCard key={t.id} t={t}>{askButton(t)}</TradeCard>)}</div>}</div>
+            <TradeRows trades={live} onOpen={() => go("trades")} empty={<Empty icon="active" title="No live trades right now">You will get a notification when your AP publishes one.</Empty>} />
             <div className="tp-stack">
               <Card title="Latest updates">{updates.length === 0 ? <Empty title="No updates yet" /> : <ol className="tp-timeline">{updates.map((x) => <li key={x.key}><time>{fmtWhen(x.at)}</time><div><b>{contractLabel(x.t)}</b><small>{x.text}</small></div></li>)}</ol>}</Card>
               {done.length > 0 && <Card title="Recently finished"><ul className="tp-people">{done.slice(0, 3).map((t) => <li key={t.id}><div className="tx"><b>{contractLabel(t)}</b><small>{fmtWhen(t.closedAt)}</small></div><StatusBadge t={t} /></li>)}</ul></Card>}
@@ -2338,17 +2401,18 @@ function seedState(feed) {
   return s;
 }
 
-const STORE_KEY = "tradepulsar:v5:demo";
+const STORE_KEY = "tradepulsar:v7:demo";
+/** Same-day demo data comes back after a refresh. A new day starts with fresh trades, because yesterday's have ended. */
 const loadDemo = () => {
   try {
     const d = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (d?.v !== 5) return null;
-    if (d.demoAnchor && istMidnight(d.demoAnchor.realStart) === istMidnight(Date.now())) demoAnchor = d.demoAnchor;
+    if (!d?.state?.trades || istDate(d.savedAt) !== istDate(Date.now())) return null;
+    startDemoClock(d.market);
     return d;
   } catch { return null; }
 };
 const saveDemo = (state, spots) => {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify({ v: 5, state, spots, demoAnchor })); return true; } catch { return false; }
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({ savedAt: Date.now(), market: marketNow(), state, spots })); return true; } catch { return false; }
 };
 
 /** Moves demo trades from price ticks and time. In production the server does this, so every client sees the same result. */
@@ -2388,13 +2452,17 @@ function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, d
   }, []);
 
   const actor = useMemo(() => ({ role: app === "review" ? "reviewer" : app, id: user?.id }), [app, user?.id]);
+  const running = useRef(new Set());
   const doAct = useCallback(async (action, { onError, onResult } = {}) => {
+    const same = JSON.stringify(action);
+    if (running.current.has(same)) return false; // a double tap must not do the same thing twice
+    running.current.add(same);
     try { const result = await act(actor, action); onResult?.(result); return true; }
     catch (e) {
       const text = e instanceof RuleError || e?.userMessage ? e.userMessage || e.message : "This could not be saved. Check your connection and try again.";
       if (onError) onError(text); else toast(text, "error");
       return false;
-    }
+    } finally { running.current.delete(same); }
   }, [act, actor, toast]);
 
   const keys = useMemo(() => {
@@ -2450,12 +2518,12 @@ function DemoRoot({ onReset }) {
   const bar = (
     <div className="tp-demo">
       <b>Demo data, not real prices</b>
-      <Segmented label="App" value={app} options={[["ap", "AP app"], ["client", "Client app"], ["review", "Reviewer"]]} onChange={setApp} />
-      {app === "client" && <select value={clientId || ""} aria-label="Demo client" onChange={(ev) => setClientId(ev.target.value || null)}>{state.clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}<option value="">New client</option></select>}
+      <Segmented label="App" value={app} options={[["ap", <>AP<span className="opt"> app</span></>], ["client", <>Client<span className="opt"> app</span></>], ["review", "Reviewer"]]} onChange={setApp} />
+      {app === "client" && <select value={clientId || ""} aria-label="Demo client" onChange={(ev) => setClientId(ev.target.value || null)}>{state.clients.map((c) => <option key={c.id} value={c.id}>{c.name.replace("Demo client", "Client")}</option>)}<option value="">New client</option></select>}
       <span className="sp" />
       {full && <em>Changes can&apos;t be saved here and will be lost on refresh</em>}
-      <button onClick={() => feed.drop()}><Icon name="wifiOff" /> Test price loss</button>
-      <ConfirmButton confirm="Tap again to clear" onConfirm={onReset}><Icon name="reset" /> Reset</ConfirmButton>
+      <button className="drop" onClick={() => feed.drop()} title="Test price loss"><Icon name="wifiOff" /><span className="opt">Test price loss</span></button>
+      <ConfirmButton confirm="Tap again to clear" onConfirm={onReset} title="Reset"><Icon name="reset" /><span className="opt">Reset</span></ConfirmButton>
     </div>
   );
   return <Desk app={app} state={state} user={user} act={act} system={system} feed={feed} isDemo brokers={DEMO_BROKERS} demo={bar} />;
@@ -2464,22 +2532,30 @@ function DemoRoot({ onReset }) {
 const noop = () => {};
 function LiveRoot({ app, user, backend, feed, brokers, startPage, onSignOut }) {
   const [state, setState] = useState(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(null); // { denied?: text }
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let stopped = false;
     // The backend delivers answers in order, so anything received before load() finishes is already part of it.
     let loaded = false;
-    const off = backend.subscribe((patch) => { if (loaded) setState((s) => mergePatch(s, patch)); });
+    const off = backend.subscribe((patch) => {
+      if (patch.denied) { setFailed(patch); return; } // access ended while the app was open: stop showing the records
+      if (loaded) { setFailed(null); setState((s) => mergePatch(s, patch)); }
+    });
     backend.load().then((data) => {
       if (stopped) return;
       loaded = true;
       setState({ ...EMPTY_STATE, ...data });
-    }).catch(() => !stopped && setFailed(true));
+    }).catch((e) => !stopped && setFailed({ denied: e?.status === 403 ? e.message : null }));
     return () => { stopped = true; off?.(); };
   }, [backend, attempt]);
   const act = useCallback(async (actor, action) => { const patch = await backend.send(action); setState((s) => mergePatch(s, patch)); return patch; }, [backend]);
-  if (failed) return <Empty icon="wifiOff" title="Could not load your account"><button className="tp-btn primary" onClick={() => { setFailed(false); setAttempt((n) => n + 1); }}>Try again</button></Empty>;
+  if (failed) {
+    return (
+      <div className="tp-center"><Empty icon={failed.denied ? "lock" : "wifiOff"} title={failed.denied ? "Your access is not active" : "Could not load your account"}>{failed.denied || "Check your connection."}
+        <span className="tp-foot"><button className="tp-btn primary" onClick={() => { setFailed(null); setState(null); setAttempt((n) => n + 1); }}>Try again</button>{onSignOut && <button className="tp-btn" onClick={onSignOut}>Sign out</button>}</span></Empty></div>
+    );
+  }
   if (!state) return <Empty icon="clock" title="Loading" />;
   return <Desk app={app} state={state} user={user} act={act} system={noop} feed={feed} isDemo={false} backend={backend} brokers={brokers} startPage={startPage} onSignOut={onSignOut} />;
 }
@@ -2495,13 +2571,13 @@ export default function TradePulsar({ app = "ap", user = null, backend = null, f
   useSimulatedClock(!backend);
   const reset = () => {
     try { localStorage.removeItem(STORE_KEY); } catch { /* storage blocked */ }
-    demoAnchor = null;
+    demoClock = null;
     setRound((n) => n + 1);
   };
   return (
     <div className="tp-root">
       <style>{CSS}</style>
-      {backend ? <LiveRoot key={`${app}:${user?.id}`} app={app} user={user} backend={backend} feed={feed} brokers={brokers} startPage={startPage} onSignOut={onSignOut} /> : <DemoRoot key={round} onReset={reset} />}
+      {backend ? <LiveRoot key={`${app}:${user?.id}`} app={app} user={user} backend={backend} feed={feed} brokers={brokers} startPage={startPage} onSignOut={onSignOut} /> : <Safe key={round} onRetry={reset}><DemoRoot onReset={reset} /></Safe>}
     </div>
   );
 }
@@ -2517,7 +2593,7 @@ const CSS = `
 .tp-root :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .tp-root .pos{color:var(--green)} .tp-root .neg{color:var(--red)} .tp-root .off{color:#8A95A6}
 .tp-root :where(input:not([type=checkbox]):not([type=file]),select,textarea){width:100%;height:44px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:#F8FAFC;font:inherit;font-weight:600;color:var(--ink);outline:none}
-.tp-root :where(textarea){height:auto;padding:10px 12px;resize:vertical} .tp-root input::placeholder,.tp-root textarea::placeholder{color:#7F8A9B;font-weight:500}
+.tp-root :where(textarea){height:auto;padding:10px 12px;resize:vertical} .tp-root :where(input,textarea)::placeholder{color:#7F8A9B;font-weight:500}
 .tp-root :where(input:not([type=checkbox]),select,textarea):focus{border-color:var(--blue);background:#fff;box-shadow:0 0 0 3px var(--blue-wash)}
 .tp-root input:disabled,.tp-root select:disabled{opacity:.6}
 .tp-root input[type=number]{-moz-appearance:textfield} .tp-root input::-webkit-inner-spin-button,.tp-root input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
@@ -2525,7 +2601,7 @@ const CSS = `
 
 /* demo bar */
 .tp-demo{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 20px;background:#101B33;color:#fff;font-size:12.5px;font-weight:700}
-.tp-demo .sp{flex:1} .tp-demo em{color:#FFC46B;font-style:normal} .tp-demo>button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid rgba(255,255,255,.25);border-radius:8px;background:none}
+.tp-demo .sp{flex:1} .tp-demo em{color:#FFC46B;font-style:normal} .tp-demo svg{font-size:14px} .tp-demo>button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid rgba(255,255,255,.25);border-radius:8px;background:none}
 .tp-root .tp-demo .tp-btn{min-height:30px;padding:0 10px;color:#fff;background:none;border-color:rgba(255,255,255,.25);font-size:12.5px} .tp-root .tp-demo .tp-btn.armed{background:var(--red)}
 .tp-demo .tp-seg{background:rgba(255,255,255,.12);padding:3px} .tp-demo .tp-seg button{height:26px;padding:0 10px;color:#C9D4E8} .tp-demo .tp-seg button.on{color:var(--ink)}
 .tp-root .tp-demo select{width:auto;height:32px;font-size:12.5px}
@@ -2537,6 +2613,7 @@ const CSS = `
 .tp-side-nav>button svg{font-size:18px;color:var(--ink-3)} .tp-side-nav>button span{flex:1} .tp-side-nav>button:hover{background:var(--paper)}
 .tp-side-nav>button.on{background:var(--ink);color:#fff} .tp-side-nav>button.on svg{color:#fff}
 .tp-side-nav i,.tp-bottom-nav i,.tp-bell i{min-width:19px;height:19px;padding:0 5px;border-radius:99px;display:grid;place-items:center;background:var(--red);color:#fff;font-style:normal;font-size:11px;font-weight:800}
+.tp-root .tp-side-nav i.soft,.tp-root .tp-bottom-nav i.soft{background:#E1E7F0;color:var(--ink-2)}
 .tp-brand{display:flex;align-items:center;gap:11px;padding:0 6px 16px} .tp-brand>span{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-size:20px;color:#fff;background:linear-gradient(140deg,#3B8CFF,var(--blue) 55%,#0549B3)}
 .tp-brand b{display:block;font-size:16px;font-weight:800;letter-spacing:-.02em}
 .tp-demo+.tp-shell .tp-side-nav{min-height:calc(100vh - 48px)}
@@ -2552,7 +2629,7 @@ const CSS = `
 
 /* pieces */
 .tp-card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px;min-width:0}
-.tp-card>header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px} .tp-card>header h2,.tp-h{font-size:16px;font-weight:800;letter-spacing:-.015em} .tp-h{margin-bottom:10px!important}
+.tp-card>header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px} .tp-card>header h2{font-size:16px;font-weight:800;letter-spacing:-.015em}
 .tp-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:13px!important;font-weight:700!important;white-space:nowrap;transition:background .15s,border-color .15s}
 .tp-btn:hover:not(:disabled){background:var(--paper);border-color:#CBD4E0}
 .tp-root .tp-btn.primary{background:var(--blue);border-color:var(--blue);color:#fff} .tp-root .tp-btn.primary:hover:not(:disabled){background:var(--blue-ink)}
@@ -2568,7 +2645,7 @@ const CSS = `
 .tp-seg{display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--paper)} .tp-seg button{flex:1;height:36px;padding:0 8px;border:0;border-radius:9px;background:none;font-size:13px;font-weight:700;color:var(--ink-3);white-space:nowrap}
 .tp-seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 3px rgba(14,23,38,.14)} .tp-root .tp-seg .on.buy{background:var(--green);color:#fff} .tp-root .tp-seg .on.sell{background:var(--red);color:#fff} .tp-root .tp-seg .on.pos{color:var(--green)} .tp-root .tp-seg .on.neg{color:var(--red)}
 .tp-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px} .tp-bar .tp-search{flex:0 1 240px}
-.tp-filters{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px;margin:-2px} .tp-filters button{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;border:1px solid var(--line);border-radius:99px;background:#fff;font-size:13px;font-weight:700;color:var(--ink-2);white-space:nowrap}
+.tp-filters{display:flex;flex-wrap:wrap;gap:6px} .tp-filters button{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;border:1px solid var(--line);border-radius:99px;background:#fff;font-size:13px;font-weight:700;color:var(--ink-2);white-space:nowrap}
 .tp-filters i{font-style:normal;font-size:11.5px;color:var(--ink-3)} .tp-filters .on{background:var(--ink);border-color:var(--ink);color:#fff} .tp-filters .on i{color:#C9D4E8}
 .tp-search{display:flex;align-items:center;gap:8px;height:38px;padding:0 10px;border:1px solid var(--line);border-radius:11px;background:#fff;color:var(--ink-3);min-width:0} .tp-search:focus-within{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-wash)}
 .tp-root .tp-search input,.tp-root .tp-search input:focus{height:auto;padding:0;border:0;background:none;box-shadow:none;font-size:13.5px} .tp-search button{border:0;background:none;padding:2px;display:grid}
@@ -2579,7 +2656,7 @@ const CSS = `
 .tp-tile .vis{width:44px;height:44px;flex-shrink:0;border-radius:13px;display:grid;place-items:center;font-size:20px;color:var(--tone);background:var(--wash);transition:background .2s,color .2s} button.tp-tile{transition:transform .2s,box-shadow .2s,border-color .2s}
 @media (hover:hover){button.tp-tile:hover{transform:translateY(-3px);border-color:var(--tone);box-shadow:0 14px 26px -18px var(--tone)} button.tp-tile:hover .vis{background:var(--tone);color:#fff}}
 .tp-cols{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:16px;align-items:start} .tp-cols.even{grid-template-columns:1fr 1fr} .tp-stack{display:flex;flex-direction:column;gap:16px}
-.tp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,390px),1fr));gap:14px;align-items:start} .tp-grid.one{grid-template-columns:minmax(0,1fr)}
+.tp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,390px),1fr));gap:14px;align-items:start} 
 .tp-note{font-size:12.5px;line-height:1.5;color:var(--ink-3);font-weight:600} .tp-card>.tp-note:not(:first-child),.tp-modal .tp-note{margin-top:12px} .tp-note svg,.tp-tile .lbl svg{display:inline;vertical-align:-2px} .tp-live.end{justify-content:flex-end}
 .tp-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:36px 16px;text-align:center;color:var(--ink-3)} .tp-empty>span{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;font-size:22px;background:var(--paper)} .tp-empty h3{font-size:15px;font-weight:800;color:var(--ink)} .tp-empty p{font-size:13.5px;max-width:46ch}
 .tp-center{display:flex;justify-content:center;padding-bottom:12px}
@@ -2596,7 +2673,8 @@ const CSS = `
 .tp-trade{position:relative;display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--line);border-top:4px solid #CBD4E0;border-radius:18px;background:#fff;min-width:0}
 .tp-trade.active,.tp-mini.active{border-top-color:var(--blue)} .tp-trade.pending,.tp-mini.pending{border-top-color:#D99213} .tp-trade.win,.tp-mini.win{border-top-color:var(--green)} .tp-trade.loss,.tp-mini.loss{border-top-color:var(--red)}
 .tp-trade>header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px} .tp-trade .ttl{flex:1;min-width:150px} .tp-trade h3{font-size:15px;font-weight:800;letter-spacing:-.01em} .tp-trade>p,.tp-mini>p{font-size:13px;color:var(--ink-2);overflow-wrap:anywhere}
-.tp-levels{display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:6px} .tp-levels>div{display:flex;flex-direction:column;padding:8px 10px;border-radius:11px;background:var(--paper);min-width:0} .tp-levels span{display:flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;color:var(--ink-3);white-space:nowrap} .tp-levels b{font-size:14px;font-weight:800} .tp-levels small{font-size:11px}
+.tp-fit{container-type:inline-size;width:100%}
+.tp-levels{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px} .tp-levels>div{display:flex;flex-direction:column;padding:8px 9px;border-radius:11px;background:var(--paper);min-width:0} .tp-levels span{display:flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;color:var(--ink-3);white-space:nowrap} .tp-levels b{font-size:14px;font-weight:800} .tp-levels small{font-size:11px}
 .tp-levels .entry{background:var(--blue-wash)} .tp-levels .sl{background:var(--red-wash)} .tp-levels .tp{background:var(--green-wash)}
 .tp-live{display:flex;justify-content:space-between;gap:12px;padding:10px 14px;border:1px solid var(--line-2);border-radius:12px}
 .tp-ltp,.tp-pnl{display:flex;flex-direction:column} .tp-ltp span,.tp-pnl span{font-size:11.5px;font-weight:700;color:var(--ink-3)} .tp-ltp b,.tp-pnl b{font-size:18px;font-weight:800;letter-spacing:-.02em;border-radius:5px} .tp-ltp small,.tp-pnl small{font-size:11.5px} .tp-pnl{align-items:flex-end;text-align:right;justify-content:center}
@@ -2606,13 +2684,19 @@ const CSS = `
 .tp-timeline li{display:grid;grid-template-columns:108px 1fr;gap:10px;padding:9px 0;border-top:1px solid var(--line-2)} .tp-timeline li:first-child{border-top:0} .tp-timeline time{font-size:12px;font-weight:600;color:var(--ink-3)} .tp-timeline b{font-size:13px;font-weight:700;overflow-wrap:anywhere} .tp-timeline small{display:block}
 .tp-mini{display:flex;flex-direction:column;gap:10px;padding:14px;border:1px solid var(--line);border-top:4px solid #CBD4E0;border-radius:15px;background:#fff} .tp-mini .hd{display:flex;flex-wrap:wrap;align-items:center;gap:8px} .tp-mini .hd b{flex:1;min-width:130px;font-weight:800} .tp-mini>small{font-size:11px;line-height:1.4} .tp-mini>.tp-btn{align-self:flex-start;margin-left:-8px}
 
+@container (max-width:455px){.tp-levels{grid-auto-flow:row;grid-template-columns:repeat(6,minmax(0,1fr))} .tp-levels>div{grid-column:span 3} .tp-levels>.tp{grid-column:span 2} .tp-levels>.tp:nth-child(3):last-child{grid-column:span 6} .tp-levels>.tp:nth-child(3):nth-last-child(2),.tp-levels>.tp:nth-child(4):last-child{grid-column:span 3}}
+.tp-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-4px 0} .tp-meta+.tp-actions{padding-top:12px;border-top:1px solid var(--line-2)}
+.tp-rows{margin:-4px -8px -8px!important} .tp-rows li+li{border-top:1px solid var(--line-2)} .tp-rows button{display:grid;grid-template-columns:auto minmax(0,1fr) auto 104px;align-items:center;gap:12px;width:100%;padding:11px 8px;border:0;border-radius:12px;background:none;text-align:left} .tp-rows button:hover{background:var(--paper)}
+.tp-rows .tx,.tp-rows .rt{display:flex;flex-direction:column;min-width:0} .tp-rows .tx b{font-weight:800;overflow-wrap:anywhere} .tp-rows .st{display:flex;align-items:center;gap:8px} .tp-rows .rt{text-align:right} .tp-rows .rt b{font-weight:800} .tp-root .tp-rows small.pos{color:var(--green)} .tp-root .tp-rows small.neg{color:var(--red)}
+
 /* publish */
-.tp-publish{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:16px;align-items:start}
+.tp-publish{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
 .tp-picker{position:relative} .tp-picker .cur{display:flex;align-items:center;gap:10px;width:100%;height:52px;padding:0 12px 0 7px;border:1px solid var(--line);border-radius:12px;background:#F8FAFC;text-align:left} .tp-picker .cur b{font-weight:800} .tp-picker .cur small{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tp-picker .tp-av{width:36px;height:36px;font-size:12px} .tp-picker .pop{position:absolute;inset:calc(100% + 6px) 0 auto;z-index:30;padding:8px;border:1px solid var(--line);border-radius:14px;background:#fff;box-shadow:0 18px 40px -16px rgba(14,23,38,.4)} .tp-picker ul{max-height:290px;margin-top:6px;overflow-y:auto;overscroll-behavior:contain}
 .tp-picker li button{display:flex;align-items:center;gap:10px;width:100%;padding:7px;border:0;border-radius:10px;background:none;text-align:left} .tp-picker li button:hover,.tp-picker li button:focus-visible{background:var(--paper)} .tp-picker li[aria-selected=true] button{background:var(--blue-wash)} .tp-picker li span:not(.tp-av){flex:1;display:flex;flex-direction:column} .tp-picker em{font-style:normal;font-weight:700} .tp-picker .none{padding:16px;text-align:center;color:var(--ink-3)}
 .tp-quote{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;padding:12px 14px;border-radius:12px;background:var(--blue-wash);border:1px solid var(--blue-100)} .tp-quote b{font-weight:800} .tp-quote>div:first-child small{display:block;overflow-wrap:anywhere} .tp-quote .tp-ltp{align-items:flex-end}
 .tp-price{display:flex;align-items:center;gap:4px;height:44px;padding-left:10px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:12px;background:#F8FAFC;color:var(--ink-3);font-weight:700;min-width:0} .tp-price.sl{border-left-color:var(--red)} .tp-price.tp{border-left-color:var(--green)} .tp-price:focus-within{background:#fff;box-shadow:0 0 0 3px var(--blue-wash)}
+.tp-price i{font-style:normal} .tp-row.three .tp-price{padding-left:9px} .tp-row.three .tp-price i{display:none} .tp-row.three input::placeholder{font-size:13px;font-weight:600}
 .tp-root .tp-price input,.tp-root .tp-price input:focus{height:100%;padding:0 6px 0 0;border:0;background:none;box-shadow:none;font-weight:800;font-size:15px;min-width:0}
 .tp-presets{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:14px;font-size:12px;font-weight:700;color:var(--ink-3)} .tp-presets button{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 10px;border:1px solid var(--line);border-radius:99px;background:#fff;color:var(--ink-2)} .tp-presets .on{border-color:var(--blue);background:var(--blue-wash);color:var(--blue-ink)}
 .tp-facts{margin-top:14px!important;padding:6px 14px!important;border-radius:12px;background:var(--paper)} .tp-facts div{display:flex;justify-content:space-between;padding:7px 0} .tp-facts dt{font-size:13px;color:var(--ink-3);font-weight:600} .tp-facts dd{font-weight:800} .tp-warn{margin-top:12px!important}
@@ -2628,11 +2712,11 @@ const CSS = `
 
 /* chat */
 .tp-chat{display:grid;grid-template-columns:310px minmax(0,1fr);height:70vh;padding:0;overflow:hidden} .tp-chat.single{grid-template-columns:minmax(0,1fr)}
-.tp-chat aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line-2)} .tp-chat aside ul{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:8px!important} .tp-chat-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px;border-bottom:1px solid var(--line-2)} .tp-chat-top.col{flex-direction:column;align-items:stretch}
+.tp-chat aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line-2)} .tp-chat aside ul{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:8px!important} .tp-chat-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px;border-bottom:1px solid var(--line-2)} .tp-chat-top.col{flex-direction:column;align-items:stretch} .tp-chat-top.col .tp-filters button{height:30px;padding:0 10px;font-size:12.5px} .tp-chat-top:not(.col) .tp-filters{flex-wrap:nowrap}
 .tp-chat aside li button{display:flex;align-items:center;gap:10px;width:100%;padding:10px;border:0;border-radius:12px;background:none;text-align:left} .tp-chat aside li button:hover{background:var(--paper)} .tp-chat aside li button.on{background:var(--blue-wash)} .tp-chat aside .tx{flex:1;min-width:0;display:flex;flex-direction:column} .tp-chat aside .tx b{font-weight:800} .tp-chat aside .tx b svg{margin-left:5px;font-size:13px;color:#D99213;fill:currentColor;vertical-align:-1px} .tp-chat aside .tx small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tp-chat .un{min-width:20px;height:20px;padding:0 6px;border-radius:99px;display:grid;place-items:center;background:var(--red);color:#fff;font-size:11px;font-weight:800}
 .tp-thread{display:flex;flex-direction:column;min-width:0;min-height:0} .tp-thread.none{justify-content:center;background:var(--paper)}
-.tp-thread>header{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--line-2)} .tp-thread .ttl{flex:1;min-width:0} .tp-thread .ttl h2{font-size:15.5px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .tp-thread .ttl small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .tp-thread>header .tp-search{flex:0 1 190px}
+.tp-thread>header{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--line-2)} .tp-thread .ttl{flex:1;min-width:0} .tp-thread .ttl h2{font-size:15.5px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .tp-thread .ttl small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .tp-find{padding:8px 16px;border-bottom:1px solid var(--line-2)}
 .tp-thread .back{display:none;width:38px;height:38px;border:0;border-radius:10px;background:var(--paper);place-items:center;font-size:18px} .tp-icons{display:flex;gap:4px} .tp-icons button{width:38px;height:38px;border:1px solid var(--line);border-radius:10px;background:#fff;display:grid;place-items:center;font-size:16px;color:var(--ink-2)} .tp-root .tp-icons .on{background:var(--ink);border-color:var(--ink);color:#fff}
 .tp-pinned{display:flex;align-items:center;gap:8px;padding:8px 16px;background:var(--amber-wash);font-size:12.5px;font-weight:700} .tp-pinned span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .tp-pinned button{border:0;background:none;display:grid;padding:4px}
 .tp-thread .body{flex:1;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:16px;background:var(--paper)}
@@ -2645,26 +2729,32 @@ const CSS = `
 .tp-attach{display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:7px 10px;border-radius:10px;background:var(--blue-wash);font-size:12.5px;font-weight:700} .tp-attach img{width:40px;height:40px;object-fit:cover;border-radius:7px} .tp-attach span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .tp-attach button{border:0;background:none;display:grid;padding:4px}
 
 /* windows and toasts */
-.tp-modal-bg{position:fixed;inset:0;z-index:60;display:grid;place-items:center;padding:16px;background:rgba(14,23,38,.55)} .tp-modal{width:100%;max-width:520px;max-height:calc(100vh - 32px);overflow-y:auto;overscroll-behavior:contain;padding:20px;border-radius:20px;background:#fff;outline:none;animation:tpPop .16s ease}
+.tp-modal-bg{position:fixed;inset:0;z-index:60;display:grid;place-items:center;padding:16px;background:rgba(14,23,38,.55)} .tp-modal{width:100%;max-width:520px;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);overflow-y:auto;overscroll-behavior:contain;padding:20px;border-radius:20px;background:#fff;outline:none;animation:tpPop .16s ease}
 .tp-modal>header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px} .tp-modal>header h2{font-size:18px;font-weight:800} .tp-modal>header button{width:36px;height:36px;border:0;border-radius:10px;background:var(--paper);display:grid;place-items:center;font-size:18px} .tp-modal>footer{display:flex;justify-content:flex-end;gap:10px;margin-top:18px} .tp-modal .tp-ltp{margin-top:14px}
 .tp-toasts{position:fixed;right:20px;top:64px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:min(400px,calc(100vw - 24px))} .tp-toasts div{display:flex;align-items:center;gap:9px;padding:12px 14px;border-radius:12px;background:var(--ink);color:#fff;font-size:13.5px;font-weight:700;box-shadow:0 16px 34px -14px rgba(14,23,38,.7);animation:tpPop .16s ease} .tp-toasts svg{font-size:17px;color:#4FE3A8} .tp-toasts .error svg{color:#FF8589} .tp-toasts .info svg{color:#8DB8FF}
 .tp-join{display:grid;place-items:center;min-height:calc(100vh - 48px);padding:20px 14px} .tp-join form{width:100%;max-width:420px;padding:26px} .tp-join h1{font-size:21px;font-weight:800;letter-spacing:-.02em;margin-bottom:6px} .tp-join .wide{margin-top:18px}
 @keyframes tpUp{0%{background:#BFE8D6}} @keyframes tpDown{0%{background:#F9CFD1}} @keyframes tpPop{from{opacity:0;transform:translateY(6px)}}
 
-@media (max-width:1180px){.tp-tiles{grid-template-columns:1fr 1fr} .tp-cols,.tp-cols.even{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1180px){.tp-tiles{grid-template-columns:1fr 1fr} .tp-cols,.tp-cols.even{grid-template-columns:minmax(0,1fr)}
+  .tp-publish{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto 1fr} .tp-publish>:nth-child(2){grid-column:2;grid-row:1/span 2} .tp-publish>:nth-child(3){grid-column:1;grid-row:2}}
 @media (max-width:920px){
   .tp-shell{grid-template-columns:minmax(0,1fr)} .tp-main{padding:14px 14px 84px}
   .tp-side-nav{position:fixed;inset:0 auto 0 0;width:270px;max-height:none;min-height:0;transform:translateX(-102%);visibility:hidden;transition:transform .22s,visibility .22s;z-index:55} .menu .tp-side-nav{transform:none;visibility:visible} .menu .tp-scrim{display:block;position:fixed;inset:0;background:rgba(14,23,38,.5);z-index:50}
   .tp-bottom-nav{position:fixed;inset:auto 0 0;z-index:45;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid var(--line)} .tp-bottom-nav button{position:relative;flex-direction:column;justify-content:center;gap:3px;min-height:50px;padding:0 2px;font-size:11px;color:var(--ink-3);text-align:center} .tp-bottom-nav svg{font-size:20px} .tp-bottom-nav .on{color:var(--blue-ink)} .tp-bottom-nav i{position:absolute;top:0;left:calc(50% + 5px)}
+  .tp-demo>b,.tp-demo .opt{display:none} .tp-demo .tp-seg button{padding:0 14px}
   .tp-chat{grid-template-columns:minmax(0,1fr)} .tp-chat aside{border-right:0} .tp-chat.open aside,.tp-chat:not(.open) .tp-thread{display:none} .tp-chat:not(.single) .tp-thread .back{display:grid}
 }
 @media (max-width:560px){
   .tp-head{position:relative} .tp-head h1{font-size:20px;width:100%;padding-right:50px} .tp-bell{position:absolute;top:-5px;right:0}
-  .tp-levels{grid-template-columns:repeat(6,1fr)} .tp-levels>div{grid-column:span 3} .tp-levels>.tp{grid-column:span 2} .tp-levels>.tp:nth-child(3):last-child{grid-column:span 6} .tp-levels>.tp:nth-child(3):nth-last-child(2),.tp-levels>.tp:nth-child(4):last-child{grid-column:span 3}
   .tp-tiles{gap:10px} .tp-tile{padding:13px} .tp-tile .vis{display:none} .tp-tile .val{font-size:21px} .tp-tile .note{white-space:normal}
-  .tp-demo{padding:8px 14px} .tp-demo .sp{display:none} .tp-card{padding:15px} .tp-chat{padding:0} .tp-details>div{grid-template-columns:1fr;gap:2px} .tp-timeline li{grid-template-columns:1fr;gap:1px} .tp-table .opt{display:none} .tp-table td,.tp-table th{padding:9px 5px}
-  .tp-row.three{grid-template-columns:1fr 1fr} .tp-bar .tp-search{flex:1 1 100%} .tp-thread>header{flex-wrap:wrap} .tp-thread>header .tp-search{order:9;flex:1 1 100%} .tp-actions .tp-btn{flex:1 1 auto} .tp-callout{flex-wrap:wrap}
-  .tp-modal-bg{padding:0;place-items:end stretch} .tp-modal{max-width:none;max-height:94vh;border-radius:20px 20px 0 0} .tp-modal>footer .tp-btn{flex:1;min-height:46px} .tp-foot .tp-btn{flex:1;min-height:46px} .tp-toasts{left:12px;right:12px;max-width:none}
+  .tp-demo{padding:8px 14px;gap:8px} .tp-demo .sp{display:none} .tp-root .tp-demo select{flex:1 1 0;width:0;min-width:70px;padding:0 6px} .tp-demo .tp-seg button{padding:0 10px} .tp-demo .drop{display:none!important} .tp-demo .tp-btn{margin-left:auto} .tp-demo em{order:9;flex:1 1 100%} .tp-card{padding:15px}
+  .tp-publish{grid-template-columns:minmax(0,1fr);grid-template-rows:none} .tp-publish>:nth-child(n){grid-column:1;grid-row:auto}
+  .tp-rows button{grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px} .tp-rows .tp-av{grid-row:1/span 2} .tp-rows .tx{grid-column:2} .tp-rows .st{grid-column:2/-1;grid-row:2} .tp-rows .rt{grid-column:3;grid-row:1} .tp-chat{padding:0} .tp-details>div{grid-template-columns:1fr;gap:2px} .tp-timeline li{grid-template-columns:1fr;gap:1px} .tp-table .opt{display:none} .tp-table td,.tp-table th{padding:9px 5px}
+  .tp-bar .tp-search{flex:1 1 100%} .tp-thread>header{padding:10px 12px;gap:8px} .tp-actions .tp-btn{flex:1 1 auto} .tp-callout{flex-wrap:wrap}
+  .tp-modal-bg{padding:0;place-items:end stretch} .tp-modal{max-width:none;max-height:94vh;max-height:94dvh;border-radius:20px 20px 0 0} .tp-modal>footer .tp-btn{flex:1;min-height:46px} .tp-foot .tp-btn{flex:1;min-height:46px} .tp-toasts{left:12px;right:12px;max-width:none}
 }
+@media (max-width:350px){.tp-row.three{grid-template-columns:1fr 1fr}}
+/* iPhones zoom the page when a smaller field is tapped */
+@media (max-width:1024px) and (pointer:coarse){.tp-root :where(input,select,textarea){font-size:16px!important}}
 @media (prefers-reduced-motion:reduce){.tp-root *{animation:none!important;transition:none!important}}
 `;
