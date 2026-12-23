@@ -51,6 +51,7 @@ jobs:
         run: |
           psql -h 127.0.0.1 -U postgres -c "create role tp login password 'tp' nosuperuser createrole bypassrls"
           psql -h 127.0.0.1 -U postgres -c "create database tp_test owner tp"
+      - run: ruff check --select F,E9 .
       - run: pytest -q
 
   web:

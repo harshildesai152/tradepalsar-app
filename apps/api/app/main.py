@@ -13,8 +13,8 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.db import UnsafeDatabase, check_database, database_is_away, reset_engine
-from app.routers import admin, auth, broker, chat, desk, notifications, signals, verification, ws
-from app.services import outbox
+from app.routers import admin, auth, broker, chat, desk, market, notifications, signals, verification, ws
+from app.services import outbox, reference
 
 logger = logging.getLogger("tradepulsar")
 
@@ -50,14 +50,14 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001 - away for a moment: start anyway, requests answer 503 until it is back
         logger.error("the database does not answer: %s", type(exc).__name__)
     stop = asyncio.Event()
-    task = None
+    tasks = []
     if settings.run_background_workers:
-        task = asyncio.create_task(outbox.worker_loop(stop))
+        tasks = [asyncio.create_task(outbox.worker_loop(stop)), asyncio.create_task(reference.keep_updated(stop))]
     yield
     stop.set()
     outbox.wake()
-    if task:
-        await asyncio.wait([task], timeout=5)
+    if tasks:
+        await asyncio.wait(tasks, timeout=5)
     await reset_engine()
 
 
@@ -123,7 +123,7 @@ def create_app() -> FastAPI:
             logger.error("not ready: %s", exc if isinstance(exc, UnsafeDatabase) else type(exc).__name__)
             return JSONResponse(status_code=503, content={"ok": False, "database": "unsafe" if isinstance(exc, UnsafeDatabase) else "down"})
 
-    for r in (auth.router, broker.router, signals.router, chat.router, notifications.router, admin.router, verification.router, desk.router, ws.router):
+    for r in (auth.router, broker.router, signals.router, chat.router, notifications.router, admin.router, verification.router, desk.router, market.router, ws.router):
         app.include_router(r)
     return app
 

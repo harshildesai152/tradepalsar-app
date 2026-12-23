@@ -4,7 +4,7 @@ RLS policies for these tables live in the Alembic migrations.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 import uuid
@@ -672,3 +672,28 @@ class IdempotencyKey(Base):
     scope: Mapped[str] = mapped_column(String(48))
     response: Mapped[dict] = mapped_column(Json)
     created_at: Mapped[datetime] = _ts()
+
+
+# --- market reference (the same for everyone, so without row-level security) ------------
+
+
+class MarketFile(Base):
+    """The daily list of instruments, compressed, as services/reference.py builds and serves it."""
+
+    __tablename__ = "market_files"
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    version: Mapped[str] = mapped_column(String(16))
+    source: Mapped[str] = mapped_column(String(16))
+    loaded_at: Mapped[datetime] = _ts()
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class MarketDay(Base):
+    """A day that differs from the normal week: a holiday, or a weekend day on which the market is open."""
+
+    __tablename__ = "market_days"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    is_open: Mapped[bool] = mapped_column(Boolean, default=False)
+    name: Mapped[str] = mapped_column(String(120))
+    source: Mapped[str] = mapped_column(String(16))  # circular | broker | admin (an admin's entry always wins)
+    updated_at: Mapped[datetime] = _ts()

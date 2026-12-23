@@ -113,7 +113,8 @@ async def load_position(s: AsyncSession, signal_id: uuid.UUID) -> Position:
 def label_of(sig: m.Signal) -> str:
     if sig.contract:
         return sig.contract
-    exp = sig.expiry.strftime("%d %b").upper() if sig.expiry else ""
+    # A contract that ends more than ten months from now also gets its year: 28 DEC 27
+    exp = sig.expiry.strftime("%d %b %y" if (sig.expiry - m.utcnow().date()).days > 300 else "%d %b").upper() if sig.expiry else ""
     if sig.option_type and sig.strike is not None:
         return f"{sig.instrument} {exp} {sig.strike.normalize():f} {sig.option_type}"
     return f"{sig.instrument} {exp} FUT" if sig.segment == "FUTURES" else sig.instrument

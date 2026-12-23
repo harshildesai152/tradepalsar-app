@@ -21,6 +21,17 @@ const money = (v) => Number(v).toFixed(2);
 const newId = () => crypto.randomUUID();
 const iso = (ms) => new Date(ms).toISOString();
 
+const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY", "BANKEX", "NIFTYNXT50", "SENSEX50"];
+/** The server's list in the form that configureMarket() in TradePulsar.jsx takes: indices, F&O shares, all other shares */
+function toInstruments({ underlyings, shares }) {
+  const places = new Map(shares.map(([symbol, , at]) => [symbol, [...at].map((x) => (x === "N" ? "NSE" : "BSE"))]));
+  const rank = (u) => (INDICES.indexOf(u.symbol) + 1 || (u.kind === "index" ? 50 : 99));
+  const fno = underlyings.map((u) => ({ symbol: u.symbol, name: u.name, kind: u.kind, exchanges: (u.kind === "stock" && places.get(u.symbol)) || [u.exchange], fno: u.exchange, contracts: u.contracts }))
+    .sort((a, b) => rank(a) - rank(b) || a.symbol.localeCompare(b.symbol));
+  const done = new Set(fno.map((u) => u.symbol));
+  return [...fno, ...shares.filter(([symbol]) => !done.has(symbol)).map(([symbol, name]) => ({ symbol, name, kind: "stock", exchanges: places.get(symbol), fno: null }))];
+}
+
 export function createDesk(app, myId) {
   const seen = { messages: new Map(), trades: new Map(), channels: new Map(), clients: new Map(), convos: new Map(), aps: new Map() };
   const conversations = new Map(); // "c:<channel>" or "d:<client>" -> conversation id
@@ -40,6 +51,13 @@ export function createDesk(app, myId) {
     const mine = line.then(job);
     line = mine.catch(() => {});
     return mine;
+  };
+  // What can be traded, and when. Only an AP needs the long list; the browser keeps it and asks whether it changed.
+  let marketAt = 0;
+  const market = async () => {
+    const [days, list] = await Promise.all([get("/api/market/calendar"), app === "ap" ? get("/api/market/instruments").catch(() => null) : null]);
+    marketAt = Date.now();
+    return { holidays: days.closed, openDays: days.open, instruments: list && toInstruments(list) };
   };
   const read = (...parts) => inOrder(async () => remember(await get(`/api/desk/state?parts=${parts.join(",")}`)));
   const refQuery = (ref) => (ref.channelId ? `channel_id=${ref.channelId}` : ref.clientId && ref.clientId !== myId ? `client_id=${ref.clientId}` : "");
@@ -171,7 +189,11 @@ export function createDesk(app, myId) {
   const openBlob = async (path) => URL.createObjectURL(await (await api(path, { raw: true })).blob());
 
   return {
-    load: () => read(...(app === "review" ? ["aps"] : [...LIVE.ap, "messages"])),
+    async load() {
+      if (app === "review") return read("aps");
+      const [data, days] = await Promise.all([read(...LIVE.ap, "messages"), market().catch(() => null)]);
+      return days ? { ...data, market: days } : data;
+    },
     async send(action) {
       const run = actions[action.type];
       if (!run) throw Object.assign(new Error("This is not available yet."), { userMessage: "This is not available yet." });
@@ -211,9 +233,14 @@ export function createDesk(app, myId) {
         timer ??= setTimeout(flush, wait);
       };
       const all = [...LIVE[app], ...(app === "review" ? [] : ["messages"])];
+      const renewMarket = (wait) => app !== "review" && setTimeout(async () => {
+        const next = stopped ? null : await market().catch(() => null);
+        if (next && !stopped) cb({ market: next });
+      }, wait);
       const undo = [
         keepConnected(),
-        listen("connected", () => want(all)),
+        listen("connected", () => { want(all); if (marketAt && Date.now() - marketAt > 6 * 3600e3) renewMarket(0); }),
+        listen("market.changed", () => renewMarket(Math.random() * 20000)), // everyone gets this at once: spread the answers
         listen("message.new", (d) => want(["notices"], d.conversation_id)),
         listen("message.read", (d) => want([], d.conversation_id, 1500)),
         listen("message.pinned", (d) => want([], d.conversation_id)),

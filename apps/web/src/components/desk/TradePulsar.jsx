@@ -18,6 +18,7 @@
  *    Without a feed the AP records entry, targets and stop loss, and the app says so.
  *
  *  backend.isConnected() / watchConnection(fn) are optional: they drive the "Updates may be late" sign.
+ *  load() and later updates may carry `market`: { instruments, holidays, openDays }, see configureMarket().
  *
  *  Dependencies: react only. CSS classes are prefixed `tp-`.
  */
@@ -75,21 +76,27 @@ const MARKET = {
   open: 9 * 60 + 15, // 09:15
   close: 15 * 60 + 30, // 15:30
   end: 15 * 60 + 40, // 15:40 end of closing session
-  // Weekday NSE holidays. Add the full 2027 list once NSE publishes its circular.
-  holidays: new Set(["2026-12-25", "2027-01-26"]),
+  // Weekdays without trading, from the NSE circulars for 2026 and 2027. Real accounts read the calendar from the server.
+  holidays: new Set(["2026-12-25", "2027-01-26", "2027-03-10", "2027-03-22", "2027-03-26", "2027-04-14", "2027-04-15", "2027-04-19", "2027-05-17", "2027-06-16", "2027-10-29"]),
+  openDays: new Set(), // weekend days with normal trading
+  listed: false, // true once the exchange's instrument list is loaded
   simulate: false, // true only in the demo
 };
 /** The demo day starts now if the market is open with time left, otherwise at 13:15. */
 const DEMO_START = 13 * 60 + 15;
 const DEMO_LATEST = 15 * 60;
 
-export function configureMarket({ instruments, holidays } = {}) {
+/** The real calendar and instrument list. Any part may be missing. */
+function configureMarket({ instruments, holidays, openDays }) {
   if (instruments?.length) {
-    // [{ symbol, name, kind: "index" | "stock", exchanges, fno, prevClose, lotSize, step?, weekly?, expiryDay?, expiries? }]
+    // [{ symbol, name, kind: "index" | "stock", exchanges, fno: the exchange of its F&O or null,
+    //    contracts: { "2026-12-29": { lot, fut: has a future, strikes: [[first, last, step]] } } }], the most used first
     UNDERLYINGS = instruments;
     BY_SYMBOL = Object.fromEntries(UNDERLYINGS.map((u) => [u.symbol, u]));
+    MARKET.listed = true;
   }
   if (holidays) MARKET.holidays = new Set(holidays);
+  if (openDays) MARKET.openDays = new Set(openDays);
 }
 
 /* All times are real timestamps (ms). IST is applied only when reading or showing them. */
@@ -103,7 +110,7 @@ const istDate = (ms) => new Date(ms + IST_OFFSET).toISOString().slice(0, 10);
 const dateMs = (key) => Date.parse(`${key}T00:00:00+05:30`);
 const isTradingDay = (ms) => {
   const day = new Date(ms + IST_OFFSET).getUTCDay();
-  return day !== 0 && day !== 6 && !MARKET.holidays.has(istDate(ms));
+  return ((day !== 0 && day !== 6) || MARKET.openDays.has(istDate(ms))) && !MARKET.holidays.has(istDate(ms));
 };
 
 let demoClock = null; // { real, market }: `market` was the demo time at the real time `real`
@@ -133,7 +140,8 @@ const marketPhase = (ms) => {
 };
 const fmtTime = (ms) =>
   new Date(ms).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" });
-const fmtExpiry = (key) => `${key.slice(8, 10)} ${MONTHS[Number(key.slice(5, 7)) - 1]}`;
+/** 29 DEC, and with the year for contracts that end more than ten months from now: 28 DEC 27 */
+const fmtExpiry = (key) => `${key.slice(8, 10)} ${MONTHS[Number(key.slice(5, 7)) - 1]}${daysTo(key) > 300 ? ` ${key.slice(2, 4)}` : ""}`;
 const daysTo = (key) => Math.max(0, Math.round((dateMs(key) - istMidnight(marketNow())) / DAY));
 
 const earlierIfHoliday = (d) => {
@@ -147,10 +155,10 @@ const monthlyExpiry = (y, m, weekday) => {
   return earlierIfHoliday(d);
 };
 const expiryClose = (key) => dateMs(key) + MARKET.close * MIN;
-/** Coming expiries: three monthly ones, plus four weekly ones for index options that have them */
+/** Coming expiries. Without the exchange's list: three monthly ones, plus four weekly ones for index options that have them. */
 const getExpiries = (u, segment) => {
   const now = marketNow();
-  if (u.expiries) return u.expiries.filter((k) => expiryClose(k) > now);
+  if (u.contracts) return Object.keys(u.contracts).filter((k) => (segment === "FUT" ? u.contracts[k].fut : u.contracts[k].strikes.length) && expiryClose(k) > now).sort();
   const weekday = u.expiryDay ?? 2;
   const [y, m] = istDate(now).split("-").map(Number);
   const list = [0, 1, 2, 3].map((i) => monthlyExpiry(y, m - 1 + i, weekday)).filter((k) => expiryClose(k) > now).slice(0, 3);
@@ -172,17 +180,18 @@ const fmtSeconds = (ms) => new Date(ms).toLocaleTimeString("en-IN", { hour12: fa
 
 /* ================= 3. INSTRUMENTS ================= */
 
-// Sample list for the demo. Lot sizes, strikes and expiries change: load the real master with configureMarket().
+// Sample list for the demo. Real accounts get the exchange's own list from the server, renewed every morning.
+// `lotFrom`: a lot size that changes with the contracts of a month (NSE and BSE circulars of 30 September 2026).
 let UNDERLYINGS = [
   { symbol: "NIFTY", name: "Nifty 50", kind: "index", exchanges: ["NSE"], fno: "NSE", prevClose: 26050, lotSize: 65, step: 50, weekly: true, expiryDay: 2 },
   { symbol: "BANKNIFTY", name: "Nifty Bank", kind: "index", exchanges: ["NSE"], fno: "NSE", prevClose: 59100, lotSize: 30, step: 100, expiryDay: 2 },
   { symbol: "FINNIFTY", name: "Nifty Financial Services", kind: "index", exchanges: ["NSE"], fno: "NSE", prevClose: 27600, lotSize: 60, step: 50, expiryDay: 2 },
-  { symbol: "SENSEX", name: "BSE Sensex", kind: "index", exchanges: ["BSE"], fno: "BSE", prevClose: 85200, lotSize: 20, step: 100, weekly: true, expiryDay: 4 },
+  { symbol: "SENSEX", name: "BSE Sensex", kind: "index", exchanges: ["BSE"], fno: "BSE", prevClose: 85200, lotSize: 20, lotFrom: { "2027-01": 25 }, step: 100, weekly: true, expiryDay: 4 },
   ...[
     ["RELIANCE", "Reliance Industries", 1412.4, 500], ["HDFCBANK", "HDFC Bank", 1004.6, 550], ["ICICIBANK", "ICICI Bank", 1388.2, 700],
-    ["SBIN", "State Bank of India", 872.5, 750], ["INFY", "Infosys", 1556.3, 400], ["TCS", "Tata Consultancy Services", 3210, 175],
+    ["SBIN", "State Bank of India", 872.5, 750], ["INFY", "Infosys", 1556.3, 400, { "2027-01": 500 }], ["TCS", "Tata Consultancy Services", 3210, 175],
     ["LT", "Larsen & Toubro", 3925.4, 175], ["BAJFINANCE", "Bajaj Finance", 1012.8, 750], ["ADANIPORTS", "Adani Ports & SEZ", 1865, 475],
-  ].map(([symbol, name, prevClose, lotSize]) => ({ symbol, name, kind: "stock", exchanges: ["NSE", "BSE"], fno: "NSE", prevClose, lotSize, expiryDay: 2 })),
+  ].map(([symbol, name, prevClose, lotSize, lotFrom]) => ({ symbol, name, kind: "stock", exchanges: ["NSE", "BSE"], fno: "NSE", prevClose, lotSize, lotFrom, expiryDay: 2 })),
 ];
 let BY_SYMBOL = Object.fromEntries(UNDERLYINGS.map((u) => [u.symbol, u]));
 
@@ -192,22 +201,57 @@ const segmentCode = (c) => `${c.exchange}_${c.segment === "EQ" ? "EQ" : "FO"}`;
 
 /** One id per contract, shared by the price engine and trades: NSE|NIFTY|OPT|2026-12-29|26000|CE */
 const keyOf = (c) => [c.exchange, c.symbol, c.segment, c.expiry || "", c.strike || "", c.optionType || ""].join("|");
-/** A symbol outside the list still works; its lot size must then be typed in */
-const underlying = (symbol) => BY_SYMBOL[symbol] || { symbol, name: "Typed by you", kind: "stock", exchanges: ["NSE", "BSE"], fno: "NSE", lotSize: 1, expiryDay: 2, custom: true };
+/** While the real list is not loaded, a typed symbol still works; its lot size must then be typed in too */
+const underlying = (symbol) => BY_SYMBOL[symbol] || { symbol, name: MARKET.listed ? "Not on today's list" : "Typed by you", kind: "stock", exchanges: ["NSE", "BSE"], fno: "NSE", expiryDay: 2 };
+/** A lot size belongs to an expiry, not only to an instrument. Unknown (undefined) means: ask the AP. */
+const lotOf = (u, expiry) => u.contracts?.[expiry]?.lot
+  ?? (MARKET.simulate ? Object.entries(u.lotFrom || {}).reduce((lot, [month, next]) => (expiry >= month ? next : lot), u.lotSize) : undefined);
 const spotKey = (u) => [u.exchanges[0], u.symbol, u.kind === "index" ? "IDX" : "EQ", "", "", ""].join("|");
 const contractLabel = (c) =>
   c.label ? c.label : c.segment === "EQ" ? `${c.symbol} ${c.exchange}`
     : c.segment === "FUT" ? `${c.symbol} ${fmtExpiry(c.expiry)} FUT`
       : `${c.symbol} ${fmtExpiry(c.expiry)} ${c.strike} ${c.optionType}`;
-/** Shown for reference. The real trading symbol comes from the exchange instrument master. */
-const tradingSymbol = (c) =>
-  c.segment === "EQ" ? c.symbol
-    : `${c.symbol}${c.expiry.slice(2, 4)}${MONTHS[Number(c.expiry.slice(5, 7)) - 1]}${c.expiry.slice(8)}${c.segment === "FUT" ? "FUT" : `${c.strike}${c.optionType}`}`;
 
 const strikeStep = (u, p) => u.step || (p < 100 ? 1 : p < 250 ? 2.5 : p < 500 ? 5 : p < 1000 ? 10 : p < 2500 ? 20 : p < 5000 ? 50 : 100);
-const atmStrike = (u, p) => +(Math.round(p / strikeStep(u, p)) * strikeStep(u, p)).toFixed(2);
-const strikeLadder = (u, p, around = 10) =>
-  Array.from({ length: around * 2 + 1 }, (_, i) => +(atmStrike(u, p) + (i - around) * strikeStep(u, p)).toFixed(2)).filter((k) => k > 0);
+const strikeLists = new WeakMap();
+/** Every listed strike of an expiry, lowest first. Empty without the exchange's list. */
+const strikesOf = (u, expiry) => {
+  const c = u.contracts?.[expiry];
+  if (!c) return [];
+  if (!strikeLists.has(c)) strikeLists.set(c, c.strikes.flatMap(([first, last, step]) => Array.from({ length: step ? Math.round((last - first) / step) + 1 : 1 }, (_, i) => +(first + i * step).toFixed(2))));
+  return strikeLists.get(c);
+};
+/** The exchange adds strikes during the day when the price moves, so the next steps beyond the ends count too. The server has the same rule. */
+const isStrike = (u, expiry, k) => {
+  const all = strikesOf(u, expiry);
+  if (!all.length || all.includes(k)) return k > 0;
+  const low = all[0];
+  const high = all[all.length - 1];
+  const fits = (gap, step) => Math.abs(gap / step - Math.round(gap / step)) < 1e-6;
+  return (k > high && k <= high * 1.15 + 1e-6 && fits(k - high, high - all[all.length - 2])) || (k < low && k >= low * 0.85 - 1e-6 && fits(low - k, all[1] - low));
+};
+const atmStrike = (u, p, expiry) => {
+  const all = strikesOf(u, expiry);
+  return all.length ? all.reduce((best, k) => (Math.abs(k - p) < Math.abs(best - p) ? k : best)) : +(Math.round(p / strikeStep(u, p)) * strikeStep(u, p)).toFixed(2);
+};
+const strikeLadder = (u, p, expiry, around = 10) => {
+  const all = strikesOf(u, expiry);
+  const atm = atmStrike(u, p, expiry);
+  return all.length ? all.slice(Math.max(0, all.indexOf(atm) - around), all.indexOf(atm) + around + 1)
+    : Array.from({ length: around * 2 + 1 }, (_, i) => +(atm + (i - around) * strikeStep(u, p)).toFixed(2)).filter((k) => k > 0);
+};
+
+/** Best matches first: the symbol itself, then symbols and names that start with the text, then any that contain it */
+const findInstruments = (text, fits, limit = 60) => {
+  const term = text.trim().toUpperCase();
+  const code = term.replace(/\s+/g, "");
+  const rank = (u) => {
+    if (!term) return 0;
+    const name = u.name.toUpperCase();
+    return u.symbol === code ? 0 : u.symbol.startsWith(code) ? 1 : name.startsWith(term) ? 2 : name.includes(` ${term}`) ? 3 : u.symbol.includes(code) ? 4 : name.includes(term) ? 5 : 9;
+  };
+  return UNDERLYINGS.filter(fits).map((u) => [rank(u), u.fno ? 0 : 1, u]).filter(([r]) => r < 9).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, limit).map(([, , u]) => u);
+};
 
 /* ---- number helpers ---- */
 const tick = (v) => (Number(v) > 0 ? Math.round(Number(v) * 20) / 20 : 0); // nearest 0.05, or 0 if empty
@@ -562,7 +606,7 @@ function run(state, actor, a, now = marketNow()) {
       need(u, "Choose an instrument.");
       const t = {
         id: old?.id || uid("TRD"), apId: ap.id, exchange: d.exchange, segment: d.segment, symbol: d.symbol, expiry: d.expiry || null, strike: d.strike || null,
-        optionType: d.optionType || null, side: d.side, holding: d.holding, lots: Math.floor(d.lots) || 0, lotSize: d.segment === "EQ" ? 1 : u.lotSize,
+        optionType: d.optionType || null, side: d.side, holding: d.holding, lots: Math.floor(d.lots) || 0, lotSize: d.segment === "EQ" ? 1 : lotOf(u, d.expiry),
         entry: tick(d.entry), sl: tick(d.sl), initialSl: tick(d.sl), targets: d.targets.map(tick).filter((x) => x > 0), hits: 0, bookings: [],
         rationale: (d.rationale || "").trim().slice(0, 500), category: d.category, channelIds: d.channelIds || [],
         status: "DRAFT", createdAt: old?.createdAt || now, history: old?.history || [],
@@ -1449,8 +1493,7 @@ function ChatLayout({ items, selected, onSelect, top, empty, children }) {
 function MarketWatch() {
   const m = useContext(MarketContext);
   const [q, setQ] = useState("");
-  const term = q.trim().toUpperCase();
-  const rows = UNDERLYINGS.filter((u) => u.symbol.includes(term) || u.name.toUpperCase().includes(term));
+  const rows = findInstruments(q, (u) => u.fno, 250);
   if (m.status === "none") return <Card><Empty icon="market" title="Live prices are not connected yet">Prices appear here once a licensed market data provider is connected.</Empty></Card>;
   return (
     <Card title="Prices" action={<SearchBox value={q} onChange={setQ} placeholder="Symbol or company" />}>
@@ -1599,7 +1642,8 @@ function InstrumentPicker({ value, onChange, segment }) {
   const { manual } = useApp();
   const m = useContext(MarketContext);
   const term = q.trim().toUpperCase();
-  const list = UNDERLYINGS.filter((u) => (segment === "EQ" ? u.kind === "stock" : u.fno) && (u.symbol.includes(term) || u.name.toUpperCase().includes(term)));
+  const list = useMemo(() => (open ? findInstruments(q, (u) => (segment === "EQ" ? u.kind === "stock" : u.fno)) : []), [open, q, segment]);
+  const mayType = manual && !MARKET.listed && /^[A-Z0-9&-]{2,30}$/.test(term); // only while the real list is not loaded
   useEffect(() => {
     if (!open) return undefined;
     const off = (ev) => { if (!wrap.current.contains(ev.target)) setOpen(false); };
@@ -1621,18 +1665,18 @@ function InstrumentPicker({ value, onChange, segment }) {
     } else if (ev.key === "Enter") {
       ev.preventDefault();
       if (list.length) pick(list[at] || list[0]);
-      else if (manual && /^[A-Z0-9&-]{2,30}$/.test(term)) pick({ symbol: term });
+      else if (mayType) pick({ symbol: term });
     }
   };
   return (
     <div className="tp-picker" ref={wrap} onKeyDown={(ev) => ev.key === "Escape" && setOpen(false)}>
-      <button type="button" className="cur" aria-haspopup="listbox" aria-expanded={open} onClick={() => { setOpen(!open); setAt(Math.max(0, list.findIndex((u) => u.symbol === value))); }}><Avatar text={value} /><b>{value}</b><small>{underlying(value).name}</small><Icon name="chevron" /></button>
+      <button type="button" className="cur" aria-haspopup="listbox" aria-expanded={open} onClick={() => { setOpen(!open); setAt(0); }}><Avatar text={value} /><b>{value}</b><small>{underlying(value).name}</small><Icon name="chevron" /></button>
       {open && (
         <div className="pop">
           <input autoFocus value={q} placeholder="Symbol or company" aria-label="Search instrument" onChange={(ev) => { setQ(ev.target.value); setAt(0); }} onKeyDown={onKey} />
           <ul role="listbox" ref={rows}>
-            {list.map((u, i) => <li key={u.symbol} className={i === at ? "at" : ""} role="option" aria-selected={u.symbol === value}><button type="button" onClick={() => pick(u)}><Avatar text={u.symbol} /><span><b>{u.symbol}</b><small>{u.name}</small></span><em>{m.quotes[spotKey(u)] ? num(m.quotes[spotKey(u)].ltp) : ""}</em></button></li>)}
-            {list.length === 0 && (manual && /^[A-Z0-9&-]{2,30}$/.test(term)
+            {list.map((u, i) => <li key={u.symbol} className={i === at ? "at" : ""} role="option" aria-selected={u.symbol === value}><button type="button" onClick={() => pick(u)}><Avatar text={u.symbol} /><span><b>{u.symbol}</b><small>{u.name || u.exchanges.join(", ")}</small></span><em>{m.quotes[spotKey(u)] ? num(m.quotes[spotKey(u)].ltp) : ""}</em></button></li>)}
+            {list.length === 0 && (mayType
               ? <li><button type="button" onClick={() => pick({ symbol: term })}><Avatar text={term} /><span><b>Use {term}</b><small>Check the symbol and lot size</small></span></button></li>
               : <li className="none">No match</li>)}
           </ul>
@@ -1652,6 +1696,16 @@ const stepKeys = ({ value, step, min = step, max = Infinity, from, write }) => (
   const near = Math.round(at);
   const onStep = Math.abs(at - near) < 1e-6 ? near : up ? Math.floor(at) : Math.ceil(at); // 26013 goes to 26050, not 26063
   write(Math.min(max, Math.max(min, (onStep + (up ? 1 : -1) * (ev.shiftKey ? 10 : 1)) * step)));
+};
+/** Up and Down keys go to the next listed strike, with Shift ten further */
+const strikeKeys = ({ value, all, from, write }) => (ev) => {
+  if (ev.key !== "ArrowUp" && ev.key !== "ArrowDown") return;
+  ev.preventDefault();
+  const now = Number(value);
+  if (!(now > 0)) { write(from); return; }
+  const up = ev.key === "ArrowUp";
+  const next = up ? all.findIndex((k) => k > now) : all.findLastIndex((k) => k < now);
+  if (next >= 0) write(all[Math.max(0, Math.min(all.length - 1, next + (ev.shiftKey ? 9 : 0) * (up ? 1 : -1)))]);
 };
 /** Whole numbers: lots, quantity, lot size */
 const CountInput = ({ value, onChange, ...rest }) => (
@@ -1691,15 +1745,21 @@ function PublishTrade({ view, draft, go }) {
   const u = underlying(f.symbol);
   const spot = market.quotes[spotKey(u)]?.ltp;
   const expiries = f.segment === "EQ" ? [] : getExpiries(u, f.segment);
-  const expiry = f.segment === "EQ" ? null : expiries.includes(f.expiry) ? f.expiry : expiries[0];
-  const strike = f.segment === "OPT" ? Number(f.strike) || (spot ? atmStrike(u, spot) : null) : null;
+  const expiry = expiries.includes(f.expiry) ? f.expiry : expiries[0] || null;
+  const strike = f.segment === "OPT" ? Number(f.strike) || (spot ? atmStrike(u, spot, expiry) : null) : null;
   const exchange = f.segment === "EQ" ? (u.exchanges.includes(f.exchange) ? f.exchange : u.exchanges[0]) : u.fno;
   const c = { symbol: f.symbol, segment: f.segment, exchange, expiry, strike, optionType: f.segment === "OPT" ? f.optionType : null };
-  const ready = f.segment !== "OPT" || strike;
+  const ready = f.segment === "EQ" || (expiry && (f.segment === "FUT" || strike));
   const key = ready ? keyOf(c) : null;
   const ltp = key && market.live ? market.quotes[key]?.ltp : null;
-  const lotSize = f.segment === "EQ" ? 1 : manual ? Math.floor(Number(f.lotSize ?? u.lotSize) || 0) : u.lotSize;
-  const ladder = spot ? strikeLadder(u, spot) : [];
+  const knownLot = f.segment === "EQ" ? 1 : lotOf(u, expiry);
+  const lotSize = knownLot ?? Math.floor(Number(f.lotSize) || 0);
+  const listedStrikes = strikesOf(u, expiry);
+  const badStrike = strike && !isStrike(u, expiry, strike);
+  const nearStrikes = badStrike ? [listedStrikes.findLast((k) => k < strike), listedStrikes.find((k) => k > strike)].filter(Boolean).join(" or ") : "";
+  // Without a price the strike starts at the one used last, or in the middle of the list, which is close to the market.
+  const firstStrike = view.trades.find((t) => t.symbol === f.symbol && t.segment === "OPT" && listedStrikes.includes(t.strike))?.strike ?? listedStrikes[Math.floor(listedStrikes.length / 2)];
+  const ladder = spot ? strikeLadder(u, spot, expiry) : [];
   const strikes = strike && !ladder.includes(strike) ? [...ladder, strike].sort((a, b) => a - b) : ladder;
 
   useEffect(() => { watch(key); return () => watch(null); }, [key, watch]);
@@ -1728,7 +1788,8 @@ function PublishTrade({ view, draft, go }) {
   };
   const errors = [
     ...(manual || ltp > 0 ? [] : ["Live price for this contract is not available yet."]),
-    ...(f.segment === "OPT" && !strike ? ["Enter the strike."] : []),
+    ...(f.segment !== "EQ" && !expiry ? [`${f.symbol} has no ${f.segment === "OPT" ? "options" : "futures"}. Choose another instrument.`] : []),
+    ...(f.segment === "OPT" && !strike ? ["Enter the strike."] : badStrike ? [`${strike} is not a listed strike. The nearest is ${nearStrikes}.`] : []),
     ...(lotSize > 0 ? [] : ["Enter the lot size."]),
     ...levelErrors(trade),
     ...(f.targets[2] && !f.targets[1] ? ["Fill Target 2 before Target 3."] : []),
@@ -1769,20 +1830,22 @@ function PublishTrade({ view, draft, go }) {
   return (
     <div className="tp-publish">
       <Card title="1. Contract">
-        <Field label="Segment"><Segmented label="Segment" value={f.segment} options={Object.entries(SEGMENTS)} onChange={(segment) => set({ segment, strike: null, expiry: null, ...(segment === "EQ" && u.kind === "index" ? { symbol: UNDERLYINGS.find((x) => x.kind === "stock").symbol } : {}) })} /></Field>
+        <Field label="Segment"><Segmented label="Segment" value={f.segment} options={Object.entries(SEGMENTS)} onChange={(segment) => set({ segment, strike: null, expiry: null, ...(segment === "EQ" && u.kind === "index" ? { symbol: "RELIANCE" } : segment !== "EQ" && !u.fno ? { symbol: UNDERLYINGS[0].symbol } : {}) })} /></Field>
         <div className="tp-field"><span>Instrument</span><InstrumentPicker value={f.symbol} segment={f.segment} onChange={(symbol) => set({ symbol, strike: null, expiry: null, lotSize: undefined })} /></div>
         {f.segment === "EQ" && <Field label="Exchange"><Segmented label="Exchange" value={exchange} options={u.exchanges.map((x) => [x, x])} onChange={(x) => set({ exchange: x })} /></Field>}
         {f.segment !== "EQ" && (
           <div className="tp-row">
-            <Field label="Expiry"><select value={expiry || ""} onChange={(ev) => set({ expiry: ev.target.value })}>{expiries.map((x) => <option key={x} value={x}>{fmtExpiry(x)} ({daysTo(x) ? `${daysTo(x)}d` : "today"})</option>)}</select></Field>
-            {f.segment === "OPT" && <Field label="Strike">{spot ? <select value={strike || ""} onChange={(ev) => set({ strike: Number(ev.target.value) })}>{strikes.map((k) => <option key={k} value={k}>{k}{k === atmStrike(u, spot) ? " (ATM)" : ""}</option>)}</select>
-              : <input inputMode="decimal" maxLength={9} value={f.strike ?? ""} placeholder="26000" onChange={(ev) => set({ strike: ev.target.value.replace(/[^\d.]/g, "") })}
-                onKeyDown={stepKeys({ value: f.strike, step: strikeStep(u, Number(f.strike) || u.prevClose || 100), from: u.prevClose && atmStrike(u, u.prevClose), write: (n) => set({ strike: String(+n.toFixed(2)) }) })} />}</Field>}
+            <Field label="Expiry"><select value={expiry || ""} onChange={(ev) => set({ expiry: ev.target.value })}>{expiries.map((x) => <option key={x} value={x}>{fmtExpiry(x)} ({daysTo(x) ? `${daysTo(x)}d` : "today"})</option>)}{!expiries.length && <option value="">None listed</option>}</select></Field>
+            {f.segment === "OPT" && <Field label="Strike">{spot ? <select value={strike || ""} onChange={(ev) => set({ strike: Number(ev.target.value) })}>{strikes.map((k) => <option key={k} value={k}>{k}{k === atmStrike(u, spot, expiry) ? " (ATM)" : ""}</option>)}</select>
+              : <><input inputMode="decimal" maxLength={9} autoComplete="off" list="tp-strikes" value={f.strike ?? ""} placeholder={String(firstStrike ?? 26000)} onChange={(ev) => set({ strike: ev.target.value.replace(/[^\d.]/g, "") })}
+                onKeyDown={listedStrikes.length ? strikeKeys({ value: f.strike, all: listedStrikes, from: firstStrike, write: (k) => set({ strike: String(k) }) })
+                  : stepKeys({ value: f.strike, step: strikeStep(u, Number(f.strike) || 26000), from: 26000, write: (n) => set({ strike: String(+n.toFixed(2)) }) })} />
+                <datalist id="tp-strikes">{listedStrikes.map((k) => <option key={k} value={k} />)}</datalist></>}</Field>}
           </div>
         )}
         {f.segment === "OPT" && <Field label="Option type"><Segmented label="Option type" value={f.optionType} options={[["CE", "Call (CE)", "pos"], ["PE", "Put (PE)", "neg"]]} onChange={(optionType) => set({ optionType })} /></Field>}
-        {manual && f.segment !== "EQ" && <Field label="Lot size" hint="check with your broker"><CountInput value={f.lotSize ?? u.lotSize ?? ""} onChange={(lotSize) => set({ lotSize })} /></Field>}
-        {key && <div className="tp-quote"><div><b>{contractLabel(c)}</b><small>{tradingSymbol(c)}, {exchange}{f.segment !== "EQ" ? `, lot ${lotSize}` : ""}</small></div>{!manual && <LivePrice c={c} />}</div>}
+        {knownLot == null && expiry && <Field label="Lot size" hint="check with your broker"><CountInput value={f.lotSize ?? ""} onChange={(lot) => set({ lotSize: lot })} /></Field>}
+        {key && <div className="tp-quote"><div><b>{contractLabel(c)}</b>{badStrike ? <small className="neg">Not a listed strike. The nearest is {nearStrikes}.</small> : <small>{SEGMENT_NAMES[segmentCode(c)]}{f.segment !== "EQ" && lotSize ? `, lot size ${lotSize}` : ""}</small>}</div>{!manual && <LivePrice c={c} />}</div>}
       </Card>
 
       <Card title="2. Order and levels">
@@ -2485,7 +2548,7 @@ function seedState(feed) {
   const trade = (symbol, segment, side, shift, pct, channelId, rationale, f, extra = {}) => {
     const u = BY_SYMBOL[symbol];
     const spot = feed.quote(spotKey(u)).ltp;
-    const c = { symbol, segment, exchange: segment === "EQ" ? "NSE" : u.fno, expiry: segment === "EQ" ? null : getExpiries(u, segment)[0], strike: segment === "OPT" ? atmStrike(u, spot) : null, optionType: segment === "OPT" ? extra.optionType || "CE" : null };
+    const c = { symbol, segment, exchange: segment === "EQ" ? "NSE" : u.fno, expiry: segment === "EQ" ? null : getExpiries(u, segment)[0], strike: segment === "OPT" ? atmStrike(u, spot, null) : null, optionType: segment === "OPT" ? extra.optionType || "CE" : null };
     const d = side === "BUY" ? 1 : -1;
     const entry = tickUp(feed.quote(keyOf(c)).ltp * (1 + shift));
     const lv = (n) => tickUp(entry * (1 + (d * pct * n) / 100));
@@ -2578,7 +2641,7 @@ function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, d
 
   const keys = useMemo(() => {
     const live = state.trades.filter(isLiveTrade).map(keyOf);
-    return [...new Set([...UNDERLYINGS.map(spotKey), ...live, ...(watched ? [watched] : [])])];
+    return [...new Set([...UNDERLYINGS.filter((u) => u.fno).map(spotKey), ...live, ...(watched ? [watched] : [])])];
   }, [state.trades, watched]);
   const market = useMarketData(feed, keys);
   useDemoEngine(isDemo, state, market, now, system);
@@ -2651,11 +2714,13 @@ function LiveRoot({ app, user, backend, feed, brokers, startPage, onSignOut }) {
     let loaded = false;
     const off = backend.subscribe((patch) => {
       if (patch.denied) { setFailed(patch); return; } // access ended while the app was open: stop showing the records
+      if (patch.market) configureMarket(patch.market);
       if (loaded) { setFailed(null); setState((s) => mergePatch(s, patch)); }
     });
     backend.load().then((data) => {
       if (stopped) return;
       loaded = true;
+      if (data.market) configureMarket(data.market);
       setState({ ...EMPTY_STATE, ...data });
     }).catch((e) => !stopped && setFailed({ denied: e?.status === 403 ? e.message : null }));
     return () => { stopped = true; off?.(); };

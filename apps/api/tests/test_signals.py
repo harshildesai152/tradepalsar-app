@@ -53,7 +53,7 @@ async def test_publish_distributes_to_exact_audience(client):
     g2 = (await broker.post("/api/broker/groups", json={"name": "BANKNIFTY"})).json()["id"]
     c1 = await make_client(client, broker, "Ravi", [g])
     c2 = await make_client(client, broker, "Meera", [g, g2])
-    c3 = await make_client(client, broker, "Arjun", [g2])
+    await make_client(client, broker, "Arjun", [g2])
     c4 = await make_client(client, broker, "Paused")
     await broker.patch(f"/api/broker/clients/{c4.user_id}", json={"status": "suspended"})
 

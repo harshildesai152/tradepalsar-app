@@ -10,6 +10,7 @@ as in production. After the last test they must be exactly as they were.
 from __future__ import annotations
 
 import asyncio
+from datetime import date, timedelta
 import os
 import subprocess
 import sys
@@ -23,6 +24,8 @@ os.environ.update({
     "REQUIRE_MFA_FOR_PRIVILEGED": "true",
     "PUBLIC_APP_URL": "http://testserver",
     "BREVO_API_KEY": "",
+    "INSTRUMENT_SOURCES": "",
+    "HOLIDAY_SOURCE": "",
     # A throwaway VAPID pair is not needed: push sends are faked in tests.
     "VAPID_PUBLIC_KEY": "test-public",
     "VAPID_PRIVATE_KEY": "test-private",
@@ -213,7 +216,7 @@ async def make_client(c: httpx.AsyncClient, broker: Actor, name: str, group_ids:
 
 
 def signal_body(**over) -> dict:
-    body = {"instrument": "NIFTY", "segment": "OPTIONS", "contract": "NIFTY 24500 CE", "expiry": "2026-12-31",
+    body = {"instrument": "NIFTY", "segment": "OPTIONS", "contract": "NIFTY 24500 CE", "expiry": (date.today() + timedelta(days=14)).isoformat(),
             "direction": "BUY", "entry_low": "120.00", "entry_high": "125.00", "stop_loss": "100.00",
             "targets": ["140.00", "160.00"], "validity": "INTRADAY", "analysis": "Breakout above resistance."}
     body.update(over)

@@ -9,6 +9,13 @@
 - **Files are limited** to 3 MB each and 60 MB per workspace, and stop before the database is full. Photos are made smaller on the phone before they are sent. Unused uploads and old working data are cleared once a day; trades, messages, consents and the audit log are never removed.
 - When the database does not answer, the app says so and asks to try again, instead of a general error.
 
+### Real contracts
+- **The sample list of 13 instruments is gone.** An AP chooses from all shares on NSE and BSE and every listed future and option, with the exchange's expiries and strikes. The list is renewed every morning before the market opens. Typing finds a symbol or a company name.
+- **Lot sizes belong to an expiry.** SENSEX changes from 20 to 25 and INFY from 400 to 500 with the January 2027 contracts; one fixed number per instrument would have shown a wrong loss. The AP no longer types a lot size, and the server uses the exchange's.
+- **A wrong strike is noticed while typing**, with the nearest listed ones. The Up and Down keys go from one listed strike to the next. The server refuses contracts that do not exist.
+- **Market holidays** for 2027 from NSE's circular of 22 December 2026. Later ones are added by themselves or by an admin, also for special weekend sessions; open overnight trades then end one trading day later.
+- An expiry more than ten months away shows its year. The made-up "trading symbol" under a contract is removed.
+
 ## 0.3.1 (2026-12-23), keyboard, not deployed
 
 - **Up and Down keys** now change every number: lots, quantity, lot size and strike did not react before. Lots move by 1, prices by 0.05, strikes to the next real strike. With Shift they move ten steps. Holding the key keeps counting. An empty box starts at a sensible number.

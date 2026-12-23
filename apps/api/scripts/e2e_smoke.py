@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import date, timedelta
 import json
 import sys
 import uuid
@@ -119,7 +120,7 @@ async def main(a):
         await asyncio.wait_for(ready.wait(), 10)
         ok(True, "client WebSocket authenticated")
         r = await broker_c.post("/api/signals", headers=B, json={
-            "instrument": "NIFTY", "segment": "OPTIONS", "contract": "NIFTY 24500 CE", "expiry": "2026-12-31", "direction": "BUY",
+            "instrument": "NIFTY", "segment": "OPTIONS", "contract": "NIFTY 24500 CE", "expiry": (date.today() + timedelta(days=14)).isoformat(), "direction": "BUY",
             "entry_low": "120", "entry_high": "125", "stop_loss": "100", "targets": ["140", "160"], "validity": "INTRADAY"})
         sid = r.json()["id"]
         n = (await broker_c.post("/api/signals/audience-preview", headers=B, json={"kind": "GROUPS", "group_ids": [g]})).json()["recipient_count"]

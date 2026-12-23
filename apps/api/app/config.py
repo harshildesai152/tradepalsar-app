@@ -59,8 +59,12 @@ class Settings(BaseSettings):
     email_from: str = ""
     email_from_name: str = "Trade Pulsar"
 
-    # Weekday exchange holidays, comma-separated YYYY-MM-DD. Update every December from the exchange circular.
-    market_holidays: str = "2026-12-25,2027-01-26"
+    # Public instrument files, tried in this order: name=address, comma-separated. Empty = never load.
+    instrument_sources: str = (
+        "upstox=https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz,"
+        "angel=https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
+    )
+    holiday_source: str = "https://api.upstox.com/v2/market/holidays"
 
     # Files live in the database, which is small and shared: keep each one small, and stop taking
     # files (never messages or trades) before the database is full.
@@ -103,8 +107,8 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     @property
-    def market_holiday_set(self) -> set[str]:
-        return {d.strip() for d in self.market_holidays.split(",") if d.strip()}
+    def instrument_source_list(self) -> list[tuple[str, str]]:
+        return [(k.strip(), v.strip()) for k, _, v in (x.partition("=") for x in self.instrument_sources.split(",")) if v.strip()]
 
     @property
     def is_production(self) -> bool:

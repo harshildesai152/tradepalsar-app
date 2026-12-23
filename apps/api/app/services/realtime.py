@@ -65,4 +65,10 @@ class ConnectionManager:
         return reached
 
 
+    async def publish_to_all(self, event: str, data: dict[str, Any]) -> int:
+        async with self._lock:
+            everyone = list(self._sockets)
+        return await self.publish_to_users(everyone, event, data)
+
+
 manager = ConnectionManager()

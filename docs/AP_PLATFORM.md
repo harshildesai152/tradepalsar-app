@@ -8,7 +8,7 @@
 | AP verification | One registration number, one decision | Per-check documents, review, renewal | Checking against broker/exchange records is done by hand |
 | Roles | Admin, sub-broker, client | Plus registration types with different rights | Separate compliance-reviewer login (today: platform admin) |
 | Channels | Groups | Type, archive/restore, trade posts | Per-staff channel permissions |
-| Trades | Publish, change, outcome | Entry, part booking, expiry, history in channels | Instrument master, price feed, automatic hits |
+| Trades | Publish, change, outcome | Entry, part booking, expiry, history in channels, the exchanges' real contracts | Price feed, automatic hits |
 | Private chat, inbox | Working | Flags, trade references, live read receipts | |
 | Client app | Working | New design, join by code | |
 | Notifications | In-app, web push | Announcements, access changes | Email |
@@ -48,6 +48,24 @@ workspace). If there is only one trade channel, it is ticked by itself.
 
 P&L is shown for one lot in F&O and for the whole quantity in equity. A trade from the older form has no lot
 size, so it stays per unit and says so.
+
+## Instruments, lot sizes and holidays
+
+Every morning at 8:45 the API reads a broker's public instrument file (`services/reference.py`) and keeps the
+result in one row of `market_files`: all NSE and BSE shares, and for each F&O underlying the listed expiries,
+strikes and **the lot size of each expiry**. SENSEX, for example, has lots of 20 in December 2026 and 25 from
+January 2027. The first source is Upstox's file; if it fails or looks incomplete, Angel One's file is read, the
+one TradePulse uses. If both fail, the old list stays and an admin sees why. NSE's own website refuses cloud
+servers (HTTP 403 from Render), so it is not used.
+
+The AP can only publish contracts on this list, and the server sets the lot size itself. Strikes that the exchange
+adds during the day are accepted: the next steps beyond the listed ends, up to 15%. If the list could not be
+renewed for five days it no longer blocks anything.
+
+Days without trading are in `market_days`: the NSE circular for 2027 (NSE/CMTR/78111) to start with, then holidays
+announced during the year, and whatever an admin enters. An admin's entry always wins.
+
+No price is part of this. Prices need a licensed feed.
 
 ## Trades without a price feed
 

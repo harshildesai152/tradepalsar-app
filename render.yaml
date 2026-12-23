@@ -28,8 +28,6 @@ services:
         generateValue: true
       - key: ENCRYPTION_KEY   # Fernet key; generate locally, see .env.example
         sync: false
-      - key: MARKET_HOLIDAYS  # exchange holiday list, YYYY-MM-DD, comma-separated
-        sync: false
       - key: COOKIE_SECURE
         value: "true"
       - key: COOKIE_SAMESITE

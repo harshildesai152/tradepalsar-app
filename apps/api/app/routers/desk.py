@@ -15,7 +15,7 @@ from app import models as m
 from app.db import RLSContext, session_for
 from app.deps import Principal, api_error, client_ip, current_principal, db_for, require_broker, require_member
 from app.routers.chat import DirectIn, open_direct
-from app.services import calendar, desk, signals as svc
+from app.services import calendar, desk, reference, signals as svc
 from app.services.common import audit, new_signal_ref, page_limit
 
 router = APIRouter(prefix="/api/desk", tags=["desk"])
@@ -131,6 +131,12 @@ async def _save(s: AsyncSession, p: Principal, b: TradeIn) -> m.Signal:
     now = m.utcnow()
     if b.expiry and calendar.close_of(b.expiry) <= now:
         raise api_error(422, "EXPIRED", "This contract has expired.")
+    symbol, lot_size = b.symbol.upper(), 1 if b.segment == "EQ" else b.lot_size
+    if (ref := reference.current()) and ref.fresh:
+        try:  # the exchange's lot size counts, not the one the app sent
+            lot_size = ref.check(exchange=b.exchange, segment=b.segment, symbol=symbol, expiry=b.expiry, strike=b.strike)
+        except LookupError as exc:
+            raise api_error(422, "NOT_LISTED", str(exc))
     if b.id:
         sig = (await s.execute(select(m.Signal).where(m.Signal.id == b.id).with_for_update())).scalar_one_or_none()
         if sig is None or sig.tenant_id != p.tenant_id:
@@ -140,13 +146,13 @@ async def _save(s: AsyncSession, p: Principal, b: TradeIn) -> m.Signal:
     else:
         sig = m.Signal(tenant_id=p.tenant_id, ref=new_signal_ref(), publisher_id=p.user_id, status="DRAFT", current_version=0)
         s.add(sig)
-    sig.instrument, sig.segment, sig.exchange = b.symbol.upper(), _SEG[b.segment], b.exchange
+    sig.instrument, sig.segment, sig.exchange = symbol, _SEG[b.segment], b.exchange
     sig.expiry = None if b.segment == "EQ" else b.expiry
     sig.strike, sig.option_type = (b.strike, b.option_type) if b.segment == "OPT" else (None, None)
     sig.contract = None
     sig.contract = svc.label_of(sig) if b.segment != "EQ" else None
     sig.direction, sig.validity = b.side, _HOLD[b.holding]
-    sig.lots, sig.lot_size = b.lots, 1 if b.segment == "EQ" else b.lot_size
+    sig.lots, sig.lot_size = b.lots, lot_size
     sig.entry_low = sig.entry_high = b.entry
     sig.stop_loss, sig.targets = b.stop_loss, [str(t) for t in b.targets]
     sig.analysis, sig.category = b.rationale.strip() or None, b.category

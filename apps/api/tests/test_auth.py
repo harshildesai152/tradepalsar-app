@@ -40,7 +40,7 @@ async def test_mfa_login_flow(client):
 
 
 async def test_refresh_rotation_and_reuse_detection(client):
-    admin = await make_admin(client)
+    await make_admin(client)
     old = client.cookies.get("tp_refresh")
     assert old
     r = await client.post("/api/auth/refresh", headers={"X-Requested-With": "tradepulsar"})
