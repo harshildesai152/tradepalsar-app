@@ -15,7 +15,7 @@ from app import models as m
 from app.config import get_settings
 from app.db import RLSContext, session_for
 from app.deps import Principal, api_error, client_ip, db_for, require_member
-from app.services.chat import broker_side_ids, get_or_create_direct, require_membership
+from app.services.chat import broker_side_ids, get_or_create_direct, member_ids, require_membership
 from app.services.common import RateLimiter, audit, enqueue, page_limit
 from app.services.realtime import manager
 
@@ -173,11 +173,19 @@ async def list_messages(conv_id: uuid.UUID, before: datetime | None = None, afte
     return {"items": await _message_dtos(s, rows, conv.id, p.user_id), "has_more": has_more}
 
 
+async def _archived(group_id: uuid.UUID) -> bool:
+    async with session_for(RLSContext.system()) as sys:
+        g = await sys.get(m.ClientGroup, group_id)
+        return g is not None and g.archived_at is not None
+
+
 class SendIn(BaseModel):
     body: str = Field(default="", max_length=4000)
     client_msg_id: str | None = Field(default=None, max_length=64)
     reply_to_id: uuid.UUID | None = None
     attachment_ids: list[uuid.UUID] = Field(default=[], max_length=5)
+    signal_id: uuid.UUID | None = None  # the trade this message is about
+    announcement: bool = False
 
 
 @router.post("/conversations/{conv_id}/messages", status_code=201)
@@ -187,6 +195,12 @@ async def send_message(conv_id: uuid.UUID, body: SendIn, p: Principal = Depends(
     conv, member = await require_membership(s, p, conv_id)
     if not _can_post(p, conv, member):
         raise api_error(403, "READ_ONLY", "Only your sub-broker can post in this conversation.")
+    if conv.group_id and await _archived(conv.group_id):
+        raise api_error(403, "ARCHIVED", "This channel is archived.")
+    if body.announcement and (p.is_client or conv.kind != "group"):
+        raise api_error(403, "FORBIDDEN", "Announcements can only be sent by your AP, in a channel.")
+    if body.signal_id and await s.get(m.Signal, body.signal_id) is None:  # row-level security hides other people's trades
+        raise api_error(422, "INVALID_TRADE", "This trade is not available to you.")
     text = body.body.strip()
     if not text and not body.attachment_ids:
         raise api_error(422, "EMPTY", "Write a message or attach a file.")
@@ -207,12 +221,15 @@ async def send_message(conv_id: uuid.UUID, body: SendIn, p: Principal = Depends(
         if len(atts) != len(set(body.attachment_ids)):
             raise api_error(422, "INVALID_ATTACHMENT", "One or more attachments are not available.")
     msg = m.Message(tenant_id=conv.tenant_id, conversation_id=conv.id, sender_id=p.user_id, body=text,
-                    client_msg_id=body.client_msg_id, reply_to_id=body.reply_to_id)
+                    client_msg_id=body.client_msg_id, reply_to_id=body.reply_to_id, signal_id=body.signal_id,
+                    kind="announcement" if body.announcement else "text")
     s.add(msg)
     await s.flush()
     for a in atts:
         a.message_id = msg.id
     conv.last_message_at = msg.created_at
+    if p.is_client:
+        conv.resolved_at = None  # a new question reopens the conversation in the AP's inbox
     member.last_read_at = msg.created_at
     await enqueue(s, "MESSAGE_CREATED", {"message_id": str(msg.id)}, f"message:{msg.id}", conv.tenant_id)
     await s.commit()
@@ -234,8 +251,9 @@ async def mark_read(conv_id: uuid.UUID, body: ReadIn, p: Principal = Depends(req
     if member.last_delivered_at is None or ts > member.last_delivered_at:
         member.last_delivered_at = ts
     await s.commit()
-    others = [u for u in (await s.execute(select(m.ConversationMember.user_id).where(
-        m.ConversationMember.conversation_id == conv.id, m.ConversationMember.user_id != p.user_id))).scalars()]
+    # A client's own session cannot see the other members, so the list of sockets to tell comes from a system read.
+    async with session_for(RLSContext.system()) as sys:
+        others = [u for u in await member_ids(sys, conv.id) if u != p.user_id]
     await manager.publish_to_users(others, "message.read", {"conversation_id": str(conv.id), "user_id": str(p.user_id),
                                                             "up_to": member.last_read_at})
     return {"ok": True}
@@ -263,6 +281,24 @@ async def pin(conv_id: uuid.UUID, msg_id: uuid.UUID, pinned: bool = True, p: Pri
     await s.commit()
     users = [u for u in (await s.execute(select(m.ConversationMember.user_id).where(m.ConversationMember.conversation_id == conv.id))).scalars()]
     await manager.publish_to_users(users, "message.pinned", {"conversation_id": str(conv.id), "message_id": str(msg.id), "pinned": pinned})
+    return {"ok": True}
+
+
+class FlagsIn(BaseModel):
+    important: bool | None = None
+    resolved: bool | None = None
+
+
+@router.patch("/conversations/{conv_id}/flags")
+async def set_flags(conv_id: uuid.UUID, body: FlagsIn, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+    conv, _ = await require_membership(s, p, conv_id)
+    if p.is_client:
+        raise api_error(403, "FORBIDDEN", "Only your AP can organise the inbox.")
+    if body.important is not None:
+        conv.important = body.important
+    if body.resolved is not None:
+        conv.resolved_at = m.utcnow() if body.resolved else None
+    await s.commit()
     return {"ok": True}
 
 

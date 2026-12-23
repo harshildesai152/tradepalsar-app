@@ -9,16 +9,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 import uuid
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
 from app.deps import Principal, api_error
 from app.services.common import audit, enqueue
+from app.services.permissions import TRADE_CATEGORIES, rights_for
 
 SEGMENTS = ("EQUITY", "FUTURES", "OPTIONS", "INDEX", "COMMODITY", "CURRENCY")
 VALIDITIES = ("INTRADAY", "BTST", "SWING", "POSITIONAL")
@@ -63,6 +64,71 @@ def validate_levels(direction: str, entry_low: Decimal, entry_high: Decimal, sto
             raise api_error(422, "INVALID_TARGETS", "List SELL targets from nearest to furthest (descending).")
     else:
         raise api_error(422, "INVALID_DIRECTION", "Direction must be BUY or SELL.")
+
+
+def validate_open_levels(sig: m.Signal, stop_loss: Decimal, targets: list[Decimal], hits: int) -> None:
+    """After entry the stop loss may trail past the entry price, but never past the next open target."""
+    d = 1 if sig.direction == "BUY" else -1
+    old = [Decimal(str(t)) for t in sig.targets]
+    if targets[:hits] != old[:hits]:
+        raise api_error(422, "TARGET_ALREADY_HIT", "A target that was already hit cannot be changed.")
+    if len(targets) <= hits:
+        raise api_error(422, "INVALID_TARGETS", "Keep at least one target that is still open.")
+    last = sig.entry_high if d > 0 else sig.entry_low
+    for t in targets:
+        if (t - last) * d <= 0:
+            raise api_error(422, "INVALID_TARGETS", "Targets must move away from the entry, nearest first.")
+        last = t
+    if stop_loss <= 0 or (targets[hits] - stop_loss) * d <= 0:
+        raise api_error(422, "INVALID_STOP_LOSS", "The stop loss must stay on the other side of the next target.")
+
+
+@dataclass
+class Position:
+    """What has been booked so far, derived from the immutable outcome rows."""
+
+    hits: int = 0
+    remaining: Decimal = Decimal(1)
+    bookings: list[dict] = field(default_factory=list)
+
+
+def position_of(outcomes: list[m.SignalOutcome]) -> Position:
+    pos = Position()
+    labels = {"BOOK": "Booked by AP", "STOP_LOSS": "Stop loss", "EXIT": "Closed by AP"}
+    for o in sorted(outcomes, key=lambda x: x.created_at):
+        if o.kind == "TARGET" and o.target_index:
+            pos.hits = max(pos.hits, o.target_index)
+        if o.part is not None and o.part > 0:
+            pos.remaining = max(Decimal(0), pos.remaining - o.part)
+            pos.bookings.append({"part": o.part, "price": o.price, "at": o.created_at,
+                                 "label": labels.get(o.kind) or f"Target {o.target_index}"})
+    return pos
+
+
+async def load_position(s: AsyncSession, signal_id: uuid.UUID) -> Position:
+    rows = (await s.execute(select(m.SignalOutcome).where(m.SignalOutcome.signal_id == signal_id))).scalars().all()
+    return position_of(rows)
+
+
+def label_of(sig: m.Signal) -> str:
+    if sig.contract:
+        return sig.contract
+    exp = sig.expiry.strftime("%d %b").upper() if sig.expiry else ""
+    if sig.option_type and sig.strike is not None:
+        return f"{sig.instrument} {exp} {sig.strike.normalize():f} {sig.option_type}"
+    return f"{sig.instrument} {exp} FUT" if sig.segment == "FUTURES" else sig.instrument
+
+
+async def post_to_channels(s: AsyncSession, sig: m.Signal, kind: str, body: str) -> None:
+    """Show the trade, and every later change to it, in the channels it was published to."""
+    convs = (await s.execute(
+        select(m.Conversation).join(m.SignalAudience, m.SignalAudience.group_id == m.Conversation.group_id)
+        .where(m.SignalAudience.signal_id == sig.id))).scalars().all()
+    now = m.utcnow()
+    for c in convs:
+        s.add(m.Message(tenant_id=sig.tenant_id, conversation_id=c.id, sender_id=sig.publisher_id, kind=kind,
+                        signal_id=sig.id, body=body, created_at=now))
+        c.last_message_at = now
 
 
 def snapshot(sig: m.Signal) -> dict:
@@ -192,6 +258,19 @@ async def publish(
     if sig.valid_until and sig.valid_until <= m.utcnow():
         raise api_error(422, "ALREADY_EXPIRED", "The validity time is already in the past.")
     recipients = await resolve_recipients(s, sig.tenant_id, audience, platform)
+    if not platform:
+        allowed = [c for c in (await rights_for(s, tenant)).allowed if c in TRADE_CATEGORIES]
+        sig.category = sig.category or (allowed[0] if allowed else None)
+        if sig.category not in allowed:
+            raise api_error(403, "NOT_PERMITTED", "Your verification does not cover publishing this trade. Check Compliance.")
+        code = f"{sig.exchange}_{'EQ' if sig.segment == 'EQUITY' else 'FO'}"
+        if sig.exchange and code not in (tenant.segments or []):
+            raise api_error(403, "SEGMENT_NOT_APPROVED", f"{code.replace('_', ' ')} is not in your approved segments.")
+        if audience.kind == "GROUPS":
+            wrong = (await s.execute(select(m.ClientGroup.name).where(
+                m.ClientGroup.id.in_(audience.group_ids), m.ClientGroup.category != sig.category))).scalars().first()
+            if wrong:
+                raise api_error(422, "WRONG_CHANNEL", f"{wrong} cannot receive this type of trade.")
     if not recipients:
         raise api_error(422, "NO_RECIPIENTS", "No active clients match this audience.")
     if confirm_count != len(recipients):
@@ -207,6 +286,7 @@ async def publish(
     sig.updated_at = now
     sig.audience_kind = audience.kind
     sig.recipient_count = len(recipients)
+    sig.initial_stop_loss = sig.stop_loss
     sig.is_pilot = (not platform) and tenant.publishing_mode == "pilot"
     s.add(
         m.SignalVersion(
@@ -239,6 +319,9 @@ async def publish(
             ])
             .on_conflict_do_nothing(constraint="uq_signal_recipient")
         )
+    entry = str(sig.entry_low) if sig.entry_low == sig.entry_high else f"{sig.entry_low} to {sig.entry_high}"
+    await post_to_channels(s, sig, "signal", f"{sig.direction} {label_of(sig)}. Entry {entry}, stop loss {sig.stop_loss}, "
+                                             f"target {' / '.join(str(t) for t in sig.targets)}")
     s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type="PUBLISHED", version=1,
                         actor_id=p.user_id, data={"recipients": len(recipients), "audience": audience.kind}))
     await enqueue(s, "SIGNAL_PUBLISHED", {"signal_id": str(sig.id), "version": 1}, f"signal:{sig.id}:v1", sig.tenant_id)
@@ -271,7 +354,13 @@ async def modify(s: AsyncSession, p: Principal, signal_id: uuid.UUID, changes: d
     changed = [k for k in after if after[k] != before[k]]
     if not changed:
         raise api_error(422, "NO_CHANGES", "Nothing changed compared with the current version.")
-    validate_levels(sig.direction, after["entry_low"], after["entry_high"], after["stop_loss"], after["targets"])
+    if sig.entry_active_at:
+        if {"entry_low", "entry_high"} & set(changed):
+            raise api_error(409, "ENTRY_ACTIVE", "Entry is already active, so the entry price cannot change.")
+        validate_open_levels(sig, after["stop_loss"], after["targets"], (await load_position(s, sig.id)).hits)
+    else:
+        validate_levels(sig.direction, after["entry_low"], after["entry_high"], after["stop_loss"], after["targets"])
+        sig.initial_stop_loss = after["stop_loss"]
     if after["valid_until"] and after["valid_until"] <= m.utcnow():
         raise api_error(422, "INVALID_VALIDITY", "Validity must be in the future.")
     sig.entry_low, sig.entry_high, sig.stop_loss = after["entry_low"], after["entry_high"], after["stop_loss"]
@@ -294,6 +383,10 @@ async def modify(s: AsyncSession, p: Principal, signal_id: uuid.UUID, changes: d
     else:
         event = "SIGNAL_MODIFIED"
     diff = {k: {"from": _j(before[k]), "to": _j(after[k])} for k in changed}
+    names = {"entry_low": "entry", "stop_loss": "stop loss", "targets": "targets", "valid_until": "validity", "analysis": "reason"}
+    show = [f"{names[k]} {_text(before[k])} to {_text(after[k])}" if k in ("entry_low", "stop_loss", "targets") else names[k]
+            for k in changed if k in names]
+    await post_to_channels(s, sig, "system", f"{label_of(sig)}: changed {', '.join(show) or 'entry range'}")
     s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type="MODIFIED", version=v,
                         actor_id=p.user_id, data={"changes": diff, "reason": reason, "notify": event}))
     await enqueue(s, event, {"signal_id": str(sig.id), "version": v}, f"signal:{sig.id}:v{v}", sig.tenant_id)
@@ -308,6 +401,7 @@ async def cancel(s: AsyncSession, p: Principal, signal_id: uuid.UUID, reason: st
     sig.closed_at = sig.updated_at = m.utcnow()
     s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type="CANCELLED",
                         version=sig.current_version, actor_id=p.user_id, data={"reason": reason}))
+    await post_to_channels(s, sig, "system", f"{label_of(sig)}: cancelled")
     await enqueue(s, "SIGNAL_CANCELLED", {"signal_id": str(sig.id), "reason": reason}, f"signal:{sig.id}:cancel", sig.tenant_id)
     await audit(s, "signal.cancel", actor=p.user, tenant_id=sig.tenant_id, target_type="signal", target_id=sig.id,
                 data={"reason": reason}, ip=ip)
@@ -318,32 +412,63 @@ async def record_outcome(
     s: AsyncSession, p: Principal, signal_id: uuid.UUID, kind: str, target_index: int | None,
     price: Decimal | None, note: str | None, close: bool, ip: str | None,
 ) -> m.Signal:
-    """Publisher reports what happened. Statuses come only from these reports."""
+    """Publisher reports what happened. Statuses come only from these reports, never from a guess.
+
+    Each report also stores the share of the position it closed: every target closes an equal
+    share, BOOK closes half of what is open, and a stop loss or exit closes the rest.
+    """
     sig = await load_live_for_update(s, p, signal_id)
-    if kind == "TARGET":
+    pos = await load_position(s, sig.id)
+    now = m.utcnow()
+    part: Decimal | None = None
+    new_status = None
+    if kind == "ENTRY":
+        if sig.entry_active_at:
+            raise api_error(409, "ENTRY_ACTIVE", "Entry is already active on this trade.")
+        price = price or sig.entry_low
+        text = f"entry active at {price}"
+    elif kind == "TARGET":
         if target_index is None or not (1 <= target_index <= len(sig.targets)):
             raise api_error(422, "INVALID_TARGET", "Choose which target was achieved.")
+        if target_index <= pos.hits:
+            raise api_error(409, "ALREADY_RECORDED", f"Target {target_index} is already recorded.")
+        price = price or Decimal(str(sig.targets[target_index - 1]))
+        close = close or target_index == len(sig.targets)
+        share = (Decimal(target_index - pos.hits) / len(sig.targets)).quantize(Decimal("0.000001"), ROUND_DOWN)
+        part = pos.remaining if close else min(pos.remaining, share)
         new_status = "TARGET_HIT" if close else None
+        text = f"target {target_index} hit at {price}"
+    elif kind == "BOOK":
+        if price is None:
+            raise api_error(422, "PRICE_REQUIRED", "Enter the price at which you booked.")
+        part = (pos.remaining / 2).quantize(Decimal("0.000001"), ROUND_DOWN)
+        text = f"half of the open position booked at {price}"
     elif kind == "STOP_LOSS":
-        new_status = "SL_HIT"
-        close = True
+        price = price or sig.stop_loss
+        part, new_status, text = pos.remaining, "SL_HIT", f"stop loss hit at {price}"
     elif kind == "EXIT":
-        new_status = "CLOSED"
-        close = True
+        part, new_status = (pos.remaining if price else None), "CLOSED"
+        text = f"closed by AP at {price}" if price else "closed by AP"
     else:
         raise api_error(422, "INVALID_OUTCOME", "Unknown outcome.")
+    if kind == "BOOK" and not sig.entry_active_at:
+        raise api_error(409, "NO_ENTRY", "Record the entry first.")
+    if sig.entry_active_at is None:  # any result implies that the entry was taken
+        sig.entry_active_at = now
     s.add(m.SignalOutcome(tenant_id=sig.tenant_id, signal_id=sig.id, kind=kind, target_index=target_index,
-                          price=price, note=note, recorded_by=p.user_id))
+                          price=price, part=part, note=note, recorded_by=p.user_id, created_at=now))
     if new_status:
         sig.status = new_status
-        sig.closed_at = m.utcnow()
-    sig.updated_at = m.utcnow()
-    n = (await s.execute(select(m.SignalOutcome.id).where(m.SignalOutcome.signal_id == sig.id))).all()
-    seq = len(n) + 1
-    s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id,
-                        event_type=new_status or "TARGET_ACHIEVED", version=sig.current_version, actor_id=p.user_id,
-                        data={"kind": kind, "target_index": target_index, "price": str(price) if price else None, "note": note}))
-    await enqueue(s, "SIGNAL_OUTCOME", {"signal_id": str(sig.id), "kind": kind, "target_index": target_index,
+        sig.closed_at = now
+    sig.updated_at = now
+    await s.flush()
+    seq = (await s.execute(select(func.count()).select_from(m.SignalOutcome).where(m.SignalOutcome.signal_id == sig.id))).scalar_one()
+    event = new_status or {"TARGET": "TARGET_ACHIEVED", "ENTRY": "ENTRY_ACTIVE", "BOOK": "PART_BOOKED"}[kind]
+    s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type=event, version=sig.current_version,
+                        actor_id=p.user_id, data={"kind": kind, "target_index": target_index, "note": note,
+                                                  "price": str(price) if price else None}))
+    await post_to_channels(s, sig, "system", f"{label_of(sig)}: {text}")
+    await enqueue(s, "SIGNAL_OUTCOME", {"signal_id": str(sig.id), "kind": kind, "target_index": target_index, "seq": seq,
                                         "status": sig.status}, f"signal:{sig.id}:outcome:{seq}", sig.tenant_id)
     await audit(s, "signal.outcome", actor=p.user, tenant_id=sig.tenant_id, target_type="signal", target_id=sig.id,
                 data={"kind": kind, "target_index": target_index, "close": close}, ip=ip)
@@ -364,6 +489,8 @@ async def expire_due(s: AsyncSession) -> int:
         sig.status = "EXPIRED"
         sig.closed_at = sig.updated_at = now
         s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type="EXPIRED", version=sig.current_version))
+        why = "" if sig.entry_active_at else ", entry was not reached"
+        await post_to_channels(s, sig, "system", f"{label_of(sig)}: expired{why}")
         await enqueue(s, "SIGNAL_EXPIRED", {"signal_id": str(sig.id)}, f"signal:{sig.id}:expired", sig.tenant_id)
     await s.commit()
     return len(due)
@@ -375,3 +502,7 @@ def _j(v):
     if isinstance(v, (Decimal, datetime)):
         return str(v)
     return v
+
+
+def _text(v) -> str:
+    return " / ".join(str(x) for x in v) if isinstance(v, list) else str(v)

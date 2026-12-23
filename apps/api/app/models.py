@@ -120,6 +120,12 @@ class Tenant(Base):
     default_risk_disclosure: Mapped[str | None] = mapped_column(Text, nullable=True)
     contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     contact_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Registration facts the workspace declares; each is checked through verification_checks.
+    stockbroker: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    ap_reg_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kinds: Mapped[list] = mapped_column(Json, default=lambda: ["AP"], server_default=text("'[\"AP\"]'::jsonb"))
+    segments: Mapped[list] = mapped_column(Json, default=list, server_default=text("'[]'::jsonb"))  # NSE_EQ|BSE_EQ|NSE_FO|BSE_FO
+    join_code: Mapped[str | None] = mapped_column(String(16), nullable=True, unique=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = _ts()
@@ -186,6 +192,8 @@ class ClientGroup(Base):
     name: Mapped[str] = mapped_column(String(80))
     description: Mapped[str | None] = mapped_column(String(280), nullable=True)
     clients_can_post: Mapped[bool] = mapped_column(Boolean, default=False)
+    # What the channel is for; decides who may post in it. Fixed after creation.
+    category: Mapped[str] = mapped_column(String(16), default="BROKER", server_default="BROKER")
     archived_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     created_by: Mapped[uuid.UUID] = _fk("users.id", index=False)
     created_at: Mapped[datetime] = _ts()
@@ -218,6 +226,34 @@ class PublisherAuthorization(Base):
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     reviewed_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     created_at: Mapped[datetime] = _ts()
+
+
+class VerificationCheck(Base):
+    """One submission of one verification step. The newest row per step is the current one.
+
+    The value and the document are encrypted at rest; only `value_shown` (masked) leaves the API.
+    """
+
+    __tablename__ = "verification_checks"
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = _fk("tenants.id", ondelete="CASCADE")
+    step: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="review")  # review|approved|rejected
+    value_enc: Mapped[str] = mapped_column(Text)
+    value_shown: Mapped[str] = mapped_column(String(80))
+    doc_name: Mapped[str] = mapped_column(String(200))
+    doc_type: Mapped[str] = mapped_column(String(64))
+    doc_enc: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    submitted_by: Mapped[uuid.UUID] = _fk("users.id", index=False)
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    reviewed_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
+    valid_until: Mapped[datetime | None] = _ts(nullable=True, default=False)
+    created_at: Mapped[datetime] = _ts()
+    __table_args__ = (
+        CheckConstraint("status IN ('review','approved','rejected')", name="ck_vc_status"),
+        Index("ix_vc_tenant_step", "tenant_id", "step", "created_at"),
+    )
 
 
 class Subscription(Base):
@@ -269,6 +305,15 @@ class Signal(Base):
     published_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     closed_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     is_pilot: Mapped[bool] = mapped_column(Boolean, default=False)
+    category: Mapped[str | None] = mapped_column(String(16), nullable=True)  # BROKER|RESEARCH
+    exchange: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    strike: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    option_type: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    lots: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lot_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    initial_stop_loss: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    entry_active_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
+    audience_draft: Mapped[list | None] = mapped_column(Json, nullable=True)  # channels ticked while still a draft
     created_at: Mapped[datetime] = _ts()
     updated_at: Mapped[datetime] = _ts()
     __table_args__ = (
@@ -356,7 +401,9 @@ class SignalOutcome(Base):
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _fk("tenants.id")
     signal_id: Mapped[uuid.UUID] = _fk("signals.id")
-    kind: Mapped[str] = mapped_column(String(16))  # TARGET|STOP_LOSS|EXIT
+    kind: Mapped[str] = mapped_column(String(16))  # ENTRY|TARGET|BOOK|STOP_LOSS|EXIT
+    # Share of the position this outcome closed (0 to 1). NULL on rows recorded before 0.2.
+    part: Mapped[Decimal | None] = mapped_column(Numeric(7, 6), nullable=True)
     target_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -377,6 +424,8 @@ class Conversation(Base):
     signal_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, unique=True)
     direct_key: Mapped[str | None] = mapped_column(String(80), nullable=True, unique=True)
     clients_can_post: Mapped[bool] = mapped_column(Boolean, default=True)
+    important: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))  # AP inbox flags
+    resolved_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     last_message_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     created_at: Mapped[datetime] = _ts()
 
@@ -405,7 +454,7 @@ class Message(Base):
     client_msg_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     body: Mapped[str] = mapped_column(Text, default="")
     reply_to_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    kind: Mapped[str] = mapped_column(String(16), default="text")  # text|system|signal
+    kind: Mapped[str] = mapped_column(String(16), default="text")  # text|announcement|signal (trade card)|system (trade update)
     signal_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     pinned_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     pinned_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
@@ -579,6 +628,18 @@ class SupportTicket(Base):
     resolution: Mapped[str | None] = mapped_column(Text, nullable=True)
     resolved_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     resolved_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
+    created_at: Mapped[datetime] = _ts()
+
+
+class TicketReply(Base):
+    """Append-only conversation on a complaint or support request."""
+
+    __tablename__ = "ticket_replies"
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = _fk("tenants.id")
+    ticket_id: Mapped[uuid.UUID] = _fk("support_tickets.id", ondelete="CASCADE")
+    author_id: Mapped[uuid.UUID] = _fk("users.id", index=False)
+    body: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _ts()
 
 

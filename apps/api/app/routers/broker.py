@@ -19,6 +19,7 @@ from app.deps import Principal, api_error, client_ip, db_for, require_broker, re
 from app.security import new_token, token_hash
 from app.services.chat import ensure_group_conversation, sync_group_members
 from app.services.common import audit, enqueue, page_limit
+from app.services.permissions import require_category
 
 router = APIRouter(prefix="/api/broker", tags=["broker"])
 broker_db = db_for(require_broker)
@@ -113,6 +114,12 @@ async def list_clients(q: str | None = None, status: str | None = None, group_id
     return {"total": total, "items": [_client_dto(u, tm, gmap.get(u.id)) for u, tm in rows]}
 
 
+async def _tell_member(s: AsyncSession, p: Principal, user_id: uuid.UUID, g: m.ClientGroup) -> None:
+    key = f"group:{g.id}:{user_id}:{m.utcnow().timestamp()}"
+    await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(user_id), "title": f"You were added to {g.name}", "link": "/chat",
+                                        "event_type": "CHANNEL_ACCESS", "dedupe_key": key}, key, p.tenant_id)
+
+
 async def _get_client(s: AsyncSession, p: Principal, client_id: uuid.UUID) -> tuple[m.User, m.TenantMember]:
     row = (await s.execute(
         select(m.User, m.TenantMember).join(m.TenantMember, m.TenantMember.user_id == m.User.id)
@@ -192,9 +199,11 @@ async def update_client(client_id: uuid.UUID, body: ClientUpdateIn, request: Req
         for gid in valid ^ current:
             g = await s.get(m.ClientGroup, gid)
             await sync_group_members(s, g)
+            if gid in valid:
+                await _tell_member(s, p, u.id, g)
         changes["groups"] = [str(g) for g in valid]
     await audit(s, "client.update", actor=p.user, tenant_id=p.tenant_id, target_type="user", target_id=u.id,
-                data=changes, ip=client_ip(request))
+                data={"name": u.full_name, **changes}, ip=client_ip(request))
     await s.commit()
     return {"ok": True}
 
@@ -285,6 +294,7 @@ class GroupIn(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     description: str | None = Field(default=None, max_length=280)
     clients_can_post: bool = False
+    category: str | None = Field(default=None, pattern="^(OPERATIONAL|BROKER|RESEARCH|EDUCATION|MARKET)$")
 
 
 @router.get("/groups")
@@ -309,7 +319,10 @@ async def create_group(body: GroupIn, request: Request, p: Principal = Depends(r
                                                              func.lower(m.ClientGroup.name) == body.name.strip().lower()))).first()
     if exists:
         raise api_error(409, "GROUP_EXISTS", "A group with this name already exists.")
-    g = m.ClientGroup(tenant_id=p.tenant_id, name=body.name.strip(), description=body.description,
+    if body.category:
+        await require_category(s, await s.get(m.Tenant, p.tenant_id), body.category)
+    g = m.ClientGroup(category=body.category or "BROKER",
+                      tenant_id=p.tenant_id, name=body.name.strip(), description=body.description,
                       clients_can_post=body.clients_can_post, created_by=p.user_id)
     s.add(g)
     await s.flush()
@@ -331,6 +344,11 @@ async def _get_group(s, p, group_id) -> m.ClientGroup:
 async def update_group(group_id: uuid.UUID, body: GroupIn, request: Request, p: Principal = Depends(require_broker),
                        s: AsyncSession = Depends(broker_db)):
     g = await _get_group(s, p, group_id)
+    if body.category and body.category != g.category:
+        raise api_error(409, "CATEGORY_FIXED", "The channel type cannot change after it is created.")
+    if (await s.execute(select(m.ClientGroup.id).where(m.ClientGroup.tenant_id == p.tenant_id, m.ClientGroup.id != g.id,
+                                                       func.lower(m.ClientGroup.name) == body.name.strip().lower()))).first():
+        raise api_error(409, "GROUP_EXISTS", "A group with this name already exists.")
     g.name, g.description, g.clients_can_post = body.name.strip(), body.description, body.clients_can_post
     await ensure_group_conversation(s, g)
     await audit(s, "group.update", actor=p.user, tenant_id=p.tenant_id, target_type="group", target_id=g.id, ip=client_ip(request))
@@ -345,6 +363,25 @@ async def archive_group(group_id: uuid.UUID, request: Request, p: Principal = De
     g.archived_at = m.utcnow()
     g.name = f"{g.name} (archived {g.archived_at:%Y-%m-%d %H%M%S})"[:80]
     await audit(s, "group.archive", actor=p.user, tenant_id=p.tenant_id, target_type="group", target_id=g.id, ip=client_ip(request))
+    await s.commit()
+    return {"ok": True}
+
+
+@router.post("/groups/{group_id}/archive")
+async def set_group_archived(group_id: uuid.UUID, request: Request, archived: bool = True,
+                             p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+    """Archive or restore a channel. History and members are kept."""
+    g = await s.get(m.ClientGroup, group_id)
+    if g is None or g.tenant_id != p.tenant_id:
+        raise api_error(404, "NOT_FOUND", "Group not found.")
+    if archived:
+        live = (await s.execute(select(m.Signal.id).join(m.SignalAudience, m.SignalAudience.signal_id == m.Signal.id).where(
+            m.SignalAudience.group_id == g.id, m.Signal.status.in_(m.LIVE_SIGNAL_STATUSES)).limit(1))).first()
+        if live:
+            raise api_error(409, "LIVE_TRADES", "Close this channel's live trades first.")
+    g.archived_at = m.utcnow() if archived else None
+    await audit(s, "group.archive" if archived else "group.restore", actor=p.user, tenant_id=p.tenant_id, target_type="group",
+                target_id=g.id, data={"name": g.name}, ip=client_ip(request))
     await s.commit()
     return {"ok": True}
 
@@ -380,8 +417,10 @@ async def change_group_members(group_id: uuid.UUID, body: GroupMembersIn, reques
         await s.execute(delete(m.GroupMember).where(m.GroupMember.group_id == g.id, m.GroupMember.user_id.in_(body.remove)))
     await s.flush()
     await sync_group_members(s, g)
+    for uid in set(body.add) - existing:
+        await _tell_member(s, p, uid, g)
     await audit(s, "group.members", actor=p.user, tenant_id=p.tenant_id, target_type="group", target_id=g.id,
-                data={"added": len(set(body.add) - existing), "removed": len(body.remove)}, ip=client_ip(request))
+                data={"name": g.name, "added": len(set(body.add) - existing), "removed": len(body.remove)}, ip=client_ip(request))
     await s.commit()
     return {"ok": True}
 

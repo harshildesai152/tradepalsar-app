@@ -36,7 +36,7 @@ TABLES = [
     "attachment_blobs", "message_attachments", "messages", "conversation_members", "conversations",
     "notification_deliveries", "notifications", "push_devices", "notification_preferences",
     "announcement_recipients", "announcements", "signal_outcomes", "signal_events", "signal_recipients",
-    "signal_audiences", "signal_versions", "signals", "group_members", "client_groups", "invitations",
+    "signal_audiences", "signal_versions", "signals", "verification_checks", "ticket_replies", "group_members", "client_groups", "invitations",
     "client_profiles", "publisher_authorizations", "subscriptions", "consents", "support_tickets",
     "tenant_members", "refresh_sessions", "audit_logs", "outbox_events", "idempotency_keys", "users",
 ]
@@ -59,9 +59,10 @@ async def clean_db():
         await c.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
         await c.execute(text("SELECT set_config('app.bypass','on',true)"))
         await c.execute(text("DELETE FROM tenants WHERE kind <> 'platform'"))
-    from app.routers import auth as auth_router, chat as chat_router
+    from app.routers import auth as auth_router, chat as chat_router, verification
 
-    for lim in (auth_router.login_limiter, auth_router.mfa_limiter, auth_router.signup_limiter, chat_router.send_limiter):
+    for lim in (auth_router.login_limiter, auth_router.mfa_limiter, auth_router.signup_limiter, chat_router.send_limiter,
+                verification.code_limiter):
         lim.reset()
     from app.services.realtime import manager
 

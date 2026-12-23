@@ -10,8 +10,9 @@ export function homeFor(me) {
   if (!me) return "/login";
   if (me.mfa_required && !me.mfa_satisfied) return "/mfa";
   if (me.kind === "admin") return "/admin";
-  if (me.kind === "broker") return me.tenant?.status === "active" ? "/broker" : "/pending";
-  if (me.kind === "client") return me.member_status === "active" ? "/app" : "/pending";
+  // A waiting AP lands in the app too: that is where the verification documents are sent.
+  if (me.kind === "broker") return ["active", "pending"].includes(me.tenant?.status) && me.member_status === "active" ? "/ap" : "/pending";
+  if (me.kind === "client") return me.member_status === "active" ? "/client" : "/pending";
   return "/pending";
 }
 
@@ -68,7 +69,8 @@ export function useAuth() {
 export function useRequireRole(kinds) {
   const { me, ready } = useAuth();
   const router = useRouter();
-  const allowed = !!me && kinds.includes(me.kind) && homeFor(me) !== "/mfa" && homeFor(me) !== "/pending";
+  const open = me?.kind !== "broker" || me.tenant?.status === "active";
+  const allowed = !!me && open && kinds.includes(me.kind) && homeFor(me) !== "/mfa" && homeFor(me) !== "/pending";
   useEffect(() => {
     if (!ready) return;
     if (!me) router.replace("/login");

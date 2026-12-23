@@ -103,16 +103,30 @@ if (typeof window !== "undefined") {
   window.addEventListener("online", () => refCount > 0 && !socket && connect());
 }
 
+/** For code outside React: hold the socket open, and listen to an event. Both return an undo function. */
+export function keepConnected() {
+  refCount += 1;
+  connect();
+  return () => {
+    refCount -= 1;
+    if (refCount === 0 && socket) socket.close();
+  };
+}
+export function listen(event, fn) {
+  if (!handlers.has(event)) handlers.set(event, new Set());
+  handlers.get(event).add(fn);
+  return () => handlers.get(event).delete(fn);
+}
+
+export const isConnected = () => state === "online";
+export function watchConnection(fn) {
+  stateListeners.add(fn);
+  return () => stateListeners.delete(fn);
+}
+
 /** Keep the socket open while a signed-in shell is mounted. */
 export function useRealtimeConnection() {
-  useEffect(() => {
-    refCount += 1;
-    connect();
-    return () => {
-      refCount -= 1;
-      if (refCount === 0 && socket) socket.close();
-    };
-  }, []);
+  useEffect(() => keepConnected(), []);
 }
 
 export function useRealtime(event, handler) {
@@ -121,10 +135,7 @@ export function useRealtime(event, handler) {
     ref.current = handler;
   });
   useEffect(() => {
-    const fn = (d) => ref.current(d);
-    if (!handlers.has(event)) handlers.set(event, new Set());
-    handlers.get(event).add(fn);
-    return () => handlers.get(event).delete(fn);
+    return listen(event, (d) => ref.current(d));
   }, [event]);
 }
 

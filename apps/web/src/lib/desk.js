@@ -1,0 +1,235 @@
+"use client";
+
+import { api, get, patch, post, put } from "./api";
+import { enablePush } from "./push";
+import { isConnected, keepConnected, listen, watchConnection } from "./realtime";
+
+/**
+ * Connects <TradePulsar> to the API. `send(action)` calls the matching endpoint, then returns the
+ * records that changed. The socket only says *what* changed; the records are always read again from
+ * the API, so a person can never receive something the server would not show them.
+ */
+const TRADE = ["trades", "messages", "audit"];
+const LIVE = {
+  ap: ["aps", "clients", "channels", "trades", "convos", "notices", "grievances", "audit"],
+  client: ["aps", "clients", "channels", "trades", "notices", "grievances"],
+  review: ["aps"],
+};
+const POLL_MS = 15000; // some networks block sockets: then the app asks for updates itself
+const money = (v) => Number(v).toFixed(2);
+const newId = () => crypto.randomUUID();
+const iso = (ms) => new Date(ms).toISOString();
+
+export function createDesk(app, myId) {
+  const seen = { messages: new Map(), trades: new Map(), channels: new Map(), clients: new Map(), convos: new Map(), aps: new Map() };
+  const conversations = new Map(); // "c:<channel>" or "d:<client>" -> conversation id
+  const publishKeys = new Map(); // same trade tapped again -> same key, so it is published once
+
+  const remember = (data) => {
+    Object.keys(seen).forEach((k) => {
+      if (!data[k]) return;
+      if (data.full?.includes(k)) seen[k].clear();
+      data[k].forEach((x) => seen[k].set(x.id, x));
+    });
+    return data;
+  };
+  // Reads run one after another. Side by side, a slow older answer could arrive last and undo a newer one.
+  let line = Promise.resolve();
+  const inOrder = (job) => {
+    const mine = line.then(job);
+    line = mine.catch(() => {});
+    return mine;
+  };
+  const read = (...parts) => inOrder(async () => remember(await get(`/api/desk/state?parts=${parts.join(",")}`)));
+  const refQuery = (ref) => (ref.channelId ? `channel_id=${ref.channelId}` : ref.clientId && ref.clientId !== myId ? `client_id=${ref.clientId}` : "");
+  const conversation = async (ref) => {
+    const key = ref.channelId ? `c:${ref.channelId}` : `d:${ref.clientId || myId}`;
+    if (!conversations.has(key)) conversations.set(key, (await get(`/api/desk/conversation?${refQuery(ref)}`)).conversation_id);
+    return conversations.get(key);
+  };
+  const latest = (id) => inOrder(async () => remember({ messages: (await get(`/api/desk/messages?conversation_id=${id}&limit=30`)).messages }));
+
+  const outcome = async (id, kind, price, index) => {
+    await post(`/api/signals/${id}/outcome`, { kind, target_index: index ?? null, price: price ? money(price) : null });
+    return read(...TRADE);
+  };
+  const tradeBody = (t) => ({
+    id: t.id || null, exchange: t.exchange, segment: t.segment, symbol: t.symbol, expiry: t.expiry || null, strike: t.strike ? money(t.strike) : null,
+    option_type: t.optionType || null, side: t.side, holding: t.holding, lots: t.lots, lot_size: t.lotSize, entry: money(t.entry), stop_loss: money(t.sl),
+    targets: t.targets.map(money), rationale: t.rationale || "", category: t.category, channel_ids: t.channelIds,
+  });
+
+  const actions = {
+    /* trades */
+    "trade.save": async (a) => { await post("/api/desk/trades", tradeBody(a.trade)); return read("trades", "audit"); },
+    "trade.publish": async (a) => {
+      const body = { ...tradeBody(a.trade), agreed: a.agreed };
+      const text = JSON.stringify(body);
+      if (!publishKeys.has(text)) publishKeys.set(text, newId());
+      await post("/api/desk/trades/publish", body, { headers: { "Idempotency-Key": publishKeys.get(text) } });
+      publishKeys.delete(text);
+      return read(...TRADE);
+    },
+    "trade.discard": async (a) => { await api(`/api/signals/${a.id}`, { method: "DELETE" }); return read("trades"); },
+    "trade.modify": async (a) => {
+      const entry = seen.trades.get(a.id)?.status === "PUBLISHED" ? { entry_low: money(a.entry), entry_high: money(a.entry) } : {};
+      await post(`/api/signals/${a.id}/modify`, { ...entry, stop_loss: money(a.sl), targets: a.targets.filter((x) => Number(x) > 0).map(money), reason: "Changed by AP" });
+      return read(...TRADE);
+    },
+    "trade.record": (a) => outcome(a.id, a.event, a.price, a.index),
+    "trade.book": (a) => outcome(a.id, "BOOK", a.price),
+    "trade.close": (a) => outcome(a.id, "EXIT", a.price),
+    "trade.cancel": async (a) => { await post(`/api/signals/${a.id}/cancel`, { reason: "Cancelled by AP" }); return read(...TRADE); },
+
+    /* channels and clients */
+    "channel.save": async (a) => {
+      const body = { name: a.name.trim(), description: a.about.trim() || null, clients_can_post: a.replies, category: a.category };
+      if (a.id) await patch(`/api/broker/groups/${a.id}`, body);
+      else await post("/api/broker/groups", body);
+      return read("channels", "audit");
+    },
+    "channel.archive": async (a) => { await post(`/api/broker/groups/${a.id}/archive?archived=${!seen.channels.get(a.id)?.archived}`); return read("channels", "audit"); },
+    "channel.members": async (a) => {
+      const old = seen.channels.get(a.id)?.memberIds || [];
+      await post(`/api/broker/groups/${a.id}/members`, { add: a.memberIds.filter((x) => !old.includes(x)), remove: old.filter((x) => !a.memberIds.includes(x)) });
+      return read("channels", "audit");
+    },
+    "client.approve": async (a) => { await patch(`/api/broker/clients/${a.id}`, { status: "active" }); return read("clients", "audit"); },
+    "client.status": async (a) => {
+      await patch(`/api/broker/clients/${a.id}`, { status: seen.clients.get(a.id)?.status === "active" ? "suspended" : "active" });
+      return read("clients", "channels", "audit");
+    },
+    "client.channels": async (a) => { await patch(`/api/broker/clients/${a.id}`, { group_ids: a.channelIds }); return read("channels", "audit"); },
+    "invite.new": async () => { await post("/api/broker/join-code"); return read("aps", "audit"); },
+
+    /* messages */
+    "message.send": async (a) => {
+      const id = await conversation(a);
+      const attachment_ids = [];
+      if (a.image) {
+        const form = new FormData();
+        form.append("file", a.image);
+        attachment_ids.push((await api(`/api/chat/conversations/${id}/attachments`, { method: "POST", form })).id);
+      }
+      await post(`/api/chat/conversations/${id}/messages`, {
+        body: a.text || "", client_msg_id: newId(), reply_to_id: a.replyTo || null, attachment_ids, signal_id: a.tradeId || null, announcement: Boolean(a.announcement),
+      });
+      return latest(id);
+    },
+    "message.seen": async (a) => {
+      const groups = new Map();
+      a.ids.map((id) => seen.messages.get(id)).filter(Boolean).forEach((m) => {
+        const key = m.channelId || `d:${m.clientId}`;
+        groups.set(key, { ref: m, at: Math.max(m.at, groups.get(key)?.at || 0) });
+      });
+      await Promise.all([...groups.values()].map(async ({ ref, at }) => {
+        const id = await conversation(ref);
+        await (a.field === "read" ? post(`/api/chat/conversations/${id}/read`, { up_to: iso(at + 1) }) : post(`/api/chat/conversations/${id}/delivered`));
+      }));
+      const mark = (m) => ({ ...m, delivered: [...new Set([...m.delivered, myId])], read: a.field === "read" ? [...new Set([...m.read, myId])] : m.read });
+      return remember({ messages: a.ids.map((id) => seen.messages.get(id)).filter(Boolean).map(mark) });
+    },
+    "message.older": async (a) => {
+      const id = await conversation(a);
+      const page = await get(`/api/desk/messages?conversation_id=${id}&before=${encodeURIComponent(iso(a.before))}`);
+      return { ...remember({ messages: page.messages, older: true }), more: page.has_more };
+    },
+    "message.pin": async (a) => {
+      const m = seen.messages.get(a.id);
+      await post(`/api/chat/conversations/${await conversation(m)}/messages/${a.id}/pin?pinned=${!m.pinned}`);
+      return remember({ messages: [{ ...m, pinned: !m.pinned }] });
+    },
+    "convo.flag": async (a) => {
+      await patch(`/api/chat/conversations/${await conversation({ clientId: a.clientId })}/flags`, { [a.flag]: !seen.convos.get(a.clientId)?.[a.flag] });
+      return read("convos");
+    },
+
+    /* verification */
+    "verify.profile": async (a) => { await put("/api/broker/registration", { name: a.name, broker: a.broker, reg_no: a.regNo, kinds: a.kinds, segments: a.segments }); return read("aps", "audit"); },
+    "verify.submit": async (a) => {
+      const form = new FormData();
+      form.append("value", a.value);
+      form.append("file", a.file);
+      await api(`/api/broker/verification/${a.step}`, { method: "POST", form });
+      return read("aps", "audit");
+    },
+    "verify.decide": async (a) => {
+      await post(`/api/admin/verification/${seen.aps.get(a.apId)?.checks[a.step]?.id}/decide`, { approve: a.approve, note: a.note });
+      return read("aps");
+    },
+    "tenant.mode": async (a) => { await patch(`/api/admin/tenants/${a.apId}`, { publishing_mode: a.mode }); return read("aps"); },
+
+    /* complaints and notifications */
+    "grievance.raise": async (a) => { await post("/api/support/tickets", { kind: "complaint", subject: a.subject, body: a.text }); return read("grievances"); },
+    "grievance.reply": async (a) => { await post(`/api/support/tickets/${a.id}/replies`, { body: a.text, resolve: a.resolve }); return read("grievances", "audit"); },
+    "notice.read": async (a) => { await post(a.id ? `/api/notifications/${a.id}/read` : "/api/notifications/read-all"); return read("notices"); },
+  };
+
+  let prefs = null;
+  const openBlob = async (path) => URL.createObjectURL(await (await api(path, { raw: true })).blob());
+
+  return {
+    load: () => read(...(app === "review" ? ["aps"] : [...LIVE.ap, "messages"])),
+    async send(action) {
+      const run = actions[action.type];
+      if (!run) throw Object.assign(new Error("This is not available yet."), { userMessage: "This is not available yet." });
+      try {
+        return await run(action);
+      } catch (e) {
+        if (e?.status !== undefined) e.userMessage = e.message; // written for people by the API
+        throw e;
+      }
+    },
+    subscribe(cb) {
+      const parts = new Set();
+      const convs = new Set();
+      let timer = null;
+      let stopped = false;
+      const flush = async () => {
+        timer = null;
+        const wanted = [...parts];
+        const ids = [...convs];
+        parts.clear();
+        convs.clear();
+        try {
+          if (wanted.length) { const d = await read(...wanted); if (!stopped) cb(d); }
+          for (const id of ids) { const d = await latest(id); if (!stopped) cb(d); }
+        } catch {
+          /* offline: everything is read again when the socket reconnects */
+        }
+      };
+      // Several events close together (1,000 clients reading a post) become one request.
+      const want = (list, conv, wait = 250) => {
+        list.forEach((x) => parts.add(x));
+        if (conv) convs.add(conv);
+        timer ??= setTimeout(flush, wait);
+      };
+      const all = [...LIVE[app], ...(app === "review" ? [] : ["messages"])];
+      const undo = [
+        keepConnected(),
+        listen("connected", () => want(all)),
+        listen("message.new", (d) => want(["notices"], d.conversation_id)),
+        listen("message.read", (d) => want([], d.conversation_id, 1500)),
+        listen("message.pinned", (d) => want([], d.conversation_id)),
+        listen("signal.new", () => want(["trades", "messages", "notices"])),
+        listen("signal.updated", () => want(["trades", "messages", "notices"])),
+        listen("desk.refresh", (d) => want(d.parts)),
+        listen("notification.new", () => want(all)),
+        listen("announcement.new", () => want(["notices"])),
+      ];
+      const poll = setInterval(() => { if (!isConnected() && !document.hidden) want(all); }, POLL_MS);
+      return () => { stopped = true; clearTimeout(timer); clearInterval(poll); undo.forEach((fn) => fn()); };
+    },
+    isConnected,
+    watchConnection,
+    openFile: (id) => openBlob(`/api/chat/attachments/${id}`),
+    openDocument: (id) => openBlob(`/api/admin/verification/${id}/document`),
+    async getPrefs() { prefs = await get("/api/notification-preferences"); return prefs; },
+    async setPrefs(next) {
+      const keys = ["push_signals", "push_signal_updates", "push_messages", "push_announcements", "show_details_in_push"];
+      await put("/api/notification-preferences", Object.fromEntries(keys.map((k) => [k, Boolean(next[k])])));
+    },
+    async enablePush() { await enablePush((prefs || (await this.getPrefs())).vapid_public_key); },
+  };
+}
+

@@ -107,7 +107,7 @@ class CancelIn(BaseModel):
 
 
 class OutcomeIn(BaseModel):
-    kind: str = Field(pattern="^(TARGET|STOP_LOSS|EXIT)$")
+    kind: str = Field(pattern="^(ENTRY|TARGET|BOOK|STOP_LOSS|EXIT)$")
     target_index: int | None = None
     price: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=2)
     note: str | None = Field(default=None, max_length=500)

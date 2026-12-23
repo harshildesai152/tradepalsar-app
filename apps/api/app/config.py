@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     email_from: str = ""
     email_from_name: str = "Trade Pulsar"
 
+    # Weekday exchange holidays, comma-separated YYYY-MM-DD. Update every December from the exchange circular.
+    market_holidays: str = "2026-12-25,2027-01-26"
+
     max_upload_bytes: int = 10 * 1024 * 1024
     outbox_poll_seconds: float = 1.0
     run_background_workers: bool = True
@@ -71,6 +74,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def market_holiday_set(self) -> set[str]:
+        return {d.strip() for d in self.market_holidays.split(",") if d.strip()}
 
     @property
     def is_production(self) -> bool:

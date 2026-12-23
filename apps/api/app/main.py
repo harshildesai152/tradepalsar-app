@@ -13,7 +13,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import get_engine, reset_engine
-from app.routers import admin, auth, broker, chat, notifications, signals, ws
+from app.routers import admin, auth, broker, chat, desk, notifications, signals, verification, ws
 from app.services.outbox import worker_loop
 
 logger = logging.getLogger("tradepulsar")
@@ -82,7 +82,7 @@ def create_app() -> FastAPI:
         except Exception:
             return JSONResponse(status_code=503, content={"ok": False, "database": "down"})
 
-    for r in (auth.router, broker.router, signals.router, chat.router, notifications.router, admin.router, ws.router):
+    for r in (auth.router, broker.router, signals.router, chat.router, notifications.router, admin.router, verification.router, desk.router, ws.router):
         app.include_router(r)
     return app
 

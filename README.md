@@ -9,6 +9,19 @@ Multi-tenant trading-signal and Trade Chat PWA for a platform admin, sub-brokers
 Trade Pulsar sends information only. It never takes broker passwords, OTPs or client funds,
 and it never invents performance figures: outcomes are what the publisher records.
 
+## Screens
+
+| Address | For |
+|---|---|
+| `/apply`, `/login`, `/mfa` | AP registration and sign-in |
+| `/ap` | AP dashboard: verification, channels, trades, clients, inbox |
+| `/join/<code>` | A client connects to an AP |
+| `/client` | Client app |
+| `/review` | Verification review (platform admin) |
+| `/admin` | Platform administration |
+
+How verification, publishing rights and trades work: `docs/AP_PLATFORM.md`.
+
 ## Run locally
 
 Needs Python 3.13, Node 22 and PostgreSQL 16 with a non-superuser role.

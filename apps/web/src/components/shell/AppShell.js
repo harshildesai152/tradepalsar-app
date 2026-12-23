@@ -37,6 +37,7 @@ const NAV = {
   admin: [
     { href: "/admin", label: "Overview", icon: Gauge, exact: true },
     { href: "/admin/brokers", label: "Sub-brokers", icon: Building2 },
+    { href: "/review", label: "AP verification", icon: ShieldCheck, desktopOnly: true },
     { href: "/admin/users", label: "Users", icon: Users },
     { href: "/admin/signals", label: "Signals", icon: Signal },
     { href: "/admin/announcements", label: "Announcements", icon: Megaphone, desktopOnly: true },

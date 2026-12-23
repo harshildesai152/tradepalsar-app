@@ -18,7 +18,7 @@ from app import models as m
 from app.config import get_settings
 from app.db import RLSContext, session_for
 from app.services import notify, signals as signal_svc
-from app.services.chat import member_ids
+from app.services.chat import broker_side_ids, member_ids
 from app.services.realtime import manager
 
 logger = logging.getLogger(__name__)
@@ -58,15 +58,18 @@ async def handle_signal_published(s, payload: dict) -> None:
         sig.status = "ACTIVE"
         s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type="DISPATCHED", version=1,
                             data={"recipients": len(recips)}))
-    title = f"{sig.direction} {sig.instrument}"
+    title = f"{sig.direction} {signal_svc.label_of(sig)}"
+    entry = str(sig.entry_low) if sig.entry_low == sig.entry_high else f"{sig.entry_low}–{sig.entry_high}"
     await notify.create_notifications(s, recips, notify.NotificationSpec(
         category="signal", event_type="NEW_SIGNAL", title=f"New signal: {title}",
-        body=f"Entry {sig.entry_low}–{sig.entry_high} · SL {sig.stop_loss} · from {pub}",
+        body=f"Entry {entry}, stop loss {sig.stop_loss}, from {pub}",
         link=f"/app/signals/{sig.id}", dedupe_key=f"signal:{sig.id}:v1",
         push_title="New trade signal", push_body="Open Trade Pulsar to view it.", tenant_id=sig.tenant_id,
     ))
+    team = await broker_side_ids(s, sig.tenant_id)
     await s.commit()
     await manager.publish_to_users(recips, "signal.new", _signal_dto(sig, pub))
+    await manager.publish_to_users(team, "desk.refresh", {"parts": ["trades", "messages", "channels"]})
 
 
 async def handle_signal_changed(s, event_type: str, payload: dict) -> None:
@@ -87,20 +90,22 @@ async def handle_signal_changed(s, event_type: str, payload: dict) -> None:
         if payload.get("kind") == "TARGET" and st not in ("TARGET_HIT",):
             label = f"Target {payload.get('target_index')} achieved"
         else:
-            label = {"TARGET_HIT": "Target hit, signal closed", "SL_HIT": "Stop loss hit", "CLOSED": "Signal closed"}.get(st, label)
-    body = f"{sig.direction} {sig.instrument} ({sig.ref})"
+            label = {"ENTRY": "Entry active", "BOOK": "Part of the position booked"}.get(payload.get("kind")) or {"TARGET_HIT": "Target hit, signal closed", "SL_HIT": "Stop loss hit", "CLOSED": "Signal closed"}.get(st, label)
+    body = f"{sig.direction} {signal_svc.label_of(sig)} ({sig.ref})"
     if event_type == "SIGNAL_CANCELLED" and payload.get("reason"):
         body += f": {payload['reason'][:140]}"
     key_suffix = {
         "SIGNAL_CANCELLED": "cancel", "SIGNAL_EXPIRED": "expired",
-    }.get(event_type, f"v{payload.get('version')}" if "version" in payload else f"outcome:{payload.get('kind')}:{payload.get('target_index')}:{payload.get('status')}")
+    }.get(event_type, f"v{payload.get('version')}" if "version" in payload else f"outcome:{payload.get('seq')}")
     # Expiry is informational: in-app only, no push.
     await notify.create_notifications(s, recips, notify.NotificationSpec(
         category=category, event_type=event_type, title=label, body=body, link=f"/app/signals/{sig.id}",
         dedupe_key=f"signal:{sig.id}:{key_suffix}", push_title=label, push_body="Open Trade Pulsar to view the change.",
         tenant_id=sig.tenant_id,
     ), push=event_type != "SIGNAL_EXPIRED")
+    team = await broker_side_ids(s, sig.tenant_id)
     await s.commit()
+    await manager.publish_to_users(team, "desk.refresh", {"parts": ["trades", "messages"]})
     await manager.publish_to_users(recips, "signal.updated", {**_signal_dto(sig, pub), "change": event_type, "label": label})
 
 
@@ -114,13 +119,14 @@ async def handle_message_created(s, payload: dict) -> None:
     data = {"conversation_id": str(conv.id), "message_id": str(msg.id)}
     online = [u for u in members if manager.is_online(u)]
     offline = [u for u in members if u not in online]
+    important = msg.kind == "announcement"  # everyone is notified, online or not
     # Offline members get an in-app notification + push; online ones get the live event.
-    event_type = "GROUP_MESSAGE" if conv.kind == "group" else "NEW_MESSAGE"
+    event_type = "CHANNEL_ANNOUNCEMENT" if important else "GROUP_MESSAGE" if conv.kind == "group" else "NEW_MESSAGE"
     title = f"{sender.full_name if sender else 'Someone'}" + (f" in {conv.title}" if conv.kind != "direct" and conv.title else "")
-    await notify.create_notifications(s, offline, notify.NotificationSpec(
-        category="message", event_type=event_type, title=title, body=(msg.body or "Sent an attachment")[:140],
-        link=f"/chat/{conv.id}", dedupe_key=f"conv:{conv.id}:unread:{msg.created_at.strftime('%Y%m%d%H')}",
-        push_title="New message", push_body="Open Trade Pulsar to read it.", tenant_id=conv.tenant_id,
+    await notify.create_notifications(s, members if important else offline, notify.NotificationSpec(
+        category="announcement" if important else "message", event_type=event_type, title=title, body=(msg.body or "Sent an attachment")[:140],
+        link=f"/chat/{conv.id}", dedupe_key=f"message:{msg.id}" if important else f"conv:{conv.id}:unread:{msg.created_at.strftime('%Y%m%d%H')}",
+        push_title="New announcement" if important else "New message", push_body="Open Trade Pulsar to read it.", tenant_id=conv.tenant_id,
     ))
     await s.commit()
     await manager.publish_to_users(members, "message.new", data)

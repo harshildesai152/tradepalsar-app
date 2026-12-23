@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 (2026-12-23), AP platform, not deployed
+
+- **AP verification.** Seven checks (identity, PAN, broker, exchange, AP registration, segments, broker's written approval to publish), each with a document, a reviewer's decision and a one-year validity. PAN and documents are encrypted; only a masked value is shown. A workspace opens when its base checks are approved. Changing the broker, registration number or segments sends the related checks back for review.
+- **Publishing rights** by registration type (AP, Research Analyst, Investment Adviser, Stockbroker) and content type, checked by the server on every publish. These are draft product rules; see `docs/AP_PLATFORM.md`.
+- **Trades.** Entry active, part booking, stop loss to cost after entry, automatic end at market close or contract expiry, and the trade card plus every update posted in the channels it was published to. Recorded by the AP until a price feed is connected.
+- **Clients** can join with a shared code and wait for the AP's approval. Channels have a fixed type and can be archived and restored. Inbox flags, announcements in channels, replies to complaints.
+- **New screens** at `/ap`, `/client`, `/review` and `/join`. Sign-in now opens `/ap` and `/client`. The earlier screens under `/broker` and `/app` still work.
+- Fixed: an AP did not see "Read" live when a client read a message.
+- Migration `0003` only adds columns and tables. API tests: 57 to 76.
+
 ## 0.1.0 (2026-12-19), first build, not deployed
 
 ### Phase 1: audit

@@ -106,6 +106,15 @@ def decrypt(value: str) -> str | None:
         return None
 
 
+def encrypt_bytes(data: bytes) -> bytes:
+    return _fernet().encrypt(data)
+
+
+def decrypt_bytes(data: bytes) -> bytes:
+    """Raises InvalidToken if the key changed."""
+    return _fernet().decrypt(data)
+
+
 # --- TOTP ------------------------------------------------------------------------
 
 

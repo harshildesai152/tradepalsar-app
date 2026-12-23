@@ -13,6 +13,7 @@ from app import models as m
 from app.deps import Principal, api_error, client_ip, db_for, require_admin
 from app.services.chat import add_members
 from app.services.common import audit, enqueue, page_limit
+from app.services.permissions import TRADE_CATEGORIES, rights_for
 from app.services.realtime import manager
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -130,10 +131,8 @@ async def update_tenant(tenant_id: uuid.UUID, body: TenantUpdateIn, request: Req
         changes["status"] = body.status
     if body.publishing_mode and body.publishing_mode != t.publishing_mode:
         if body.publishing_mode == "live":
-            verified = (await s.execute(select(m.PublisherAuthorization.id).where(
-                m.PublisherAuthorization.tenant_id == t.id, m.PublisherAuthorization.status == "verified",
-                or_(m.PublisherAuthorization.valid_until.is_(None), m.PublisherAuthorization.valid_until >= date.today())))).first()
-            if not verified:
+            allowed = (await rights_for(s, t, mode="live")).allowed
+            if not set(allowed) & set(TRADE_CATEGORIES):
                 raise api_error(409, "NOT_VERIFIED", "Verify this sub-broker's publisher registration before enabling live publishing.")
         t.publishing_mode = body.publishing_mode
         changes["publishing_mode"] = body.publishing_mode

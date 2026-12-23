@@ -287,6 +287,36 @@ async def list_tickets(status: str | None = None, p: Principal = Depends(require
              "from": n if not p.is_client else None, "tenant_id": str(t.tenant_id) if p.is_admin else None} for t, n in rows]
 
 
+class TicketReplyIn(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+    resolve: bool = False
+
+
+@router.post("/support/tickets/{ticket_id}/replies", status_code=201)
+async def reply_ticket(ticket_id: uuid.UUID, body: TicketReplyIn, request: Request, p: Principal = Depends(require_broker),
+                       s: AsyncSession = Depends(broker_db)):
+    t = await s.get(m.SupportTicket, ticket_id, with_for_update=True)
+    if t is None or t.tenant_id != p.tenant_id:
+        raise api_error(404, "NOT_FOUND", "Ticket not found.")
+    if t.status == "resolved":
+        raise api_error(409, "RESOLVED", "This complaint is already resolved.")
+    if not body.body.strip():
+        raise api_error(422, "EMPTY", "Write a reply.")
+    r = m.TicketReply(tenant_id=t.tenant_id, ticket_id=t.id, author_id=p.user_id, body=body.body.strip())
+    s.add(r)
+    t.status = "resolved" if body.resolve else "in_progress"
+    if body.resolve:
+        t.resolved_at, t.resolved_by = m.utcnow(), p.user_id
+    await s.flush()
+    key = f"ticket:{t.id}:reply:{r.id}"
+    await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(t.user_id), "title": f"Reply to your complaint: {t.subject[:80]}",
+                                        "body": r.body[:200], "link": "/app/profile", "dedupe_key": key}, key, t.tenant_id)
+    await audit(s, "support.reply", actor=p.user, tenant_id=t.tenant_id, target_type="ticket", target_id=t.id,
+                data={"name": t.subject, "resolved": body.resolve}, ip=client_ip(request))
+    await s.commit()
+    return {"id": str(r.id)}
+
+
 class TicketUpdateIn(BaseModel):
     status: str = Field(pattern="^(open|in_progress|resolved)$")
     resolution: str | None = Field(default=None, max_length=4000)
