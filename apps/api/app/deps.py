@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
 from app.config import get_settings
-from app.db import RLSContext, session_for, set_rls
+from app.db import RLSContext, session_for
 from app.security import decode_token
 
 _bearer = HTTPBearer(auto_error=False)
@@ -164,19 +164,18 @@ async def require_member(p: Principal = Depends(current_principal)) -> Principal
     return p
 
 
-async def scoped_session(p: Principal) -> AsyncIterator[AsyncSession]:
-    async with session_for(p.rls()) as s:
-        yield s
-
-
 def db_for(dep):
-    """Build a dependency yielding a session scoped to the principal from `dep`."""
+    """A dependency that gives a session scoped to the principal from `dep`: `s: AsyncSession = db_for(require_broker)`.
+
+    The connection goes back to the pool when the route function returns, not when the last byte has
+    reached the phone: a slow download must not keep one of the few connections busy.
+    """
 
     async def _dep(p: Principal = Depends(dep)) -> AsyncIterator[AsyncSession]:
         async with session_for(p.rls()) as s:
             yield s
 
-    return _dep
+    return Depends(_dep, scope="function")
 
 
 def client_ip(request: Request) -> str:
@@ -199,5 +198,4 @@ __all__ = [
     "require_broker_owner",
     "require_client",
     "require_member",
-    "set_rls",
 ]

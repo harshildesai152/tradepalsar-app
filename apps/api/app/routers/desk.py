@@ -40,7 +40,7 @@ desk_db = db_for(require_desk)
 
 
 @router.get("/state")
-async def read_state(parts: str = "", p: Principal = Depends(require_desk), s: AsyncSession = Depends(desk_db)):
+async def read_state(parts: str = "", p: Principal = Depends(require_desk), s: AsyncSession = desk_db):
     wanted = [x for x in parts.split(",") if x] or list(desk.PARTS)
     if unknown := set(wanted) - set(desk.PARTS):
         raise api_error(422, "UNKNOWN_PART", f"Unknown part: {', '.join(sorted(unknown))}")
@@ -74,7 +74,7 @@ async def find_conversation(channel_id: uuid.UUID | None = None, client_id: uuid
 @router.get("/messages")
 async def some_messages(before: datetime | None = None, conversation_id: uuid.UUID | None = None, channel_id: uuid.UUID | None = None,
                         client_id: uuid.UUID | None = None, limit: int = 50,
-                        p: Principal = Depends(require_member), s: AsyncSession = Depends(db_for(require_member))):
+                        p: Principal = Depends(require_member), s: AsyncSession = db_for(require_member)):
     """One conversation, newest page first. `desk.messages` only looks at conversations the caller belongs to."""
     cid = conversation_id or await _conversation(s, p, channel_id, client_id)
     before = before or m.utcnow() + timedelta(minutes=1)
@@ -158,7 +158,7 @@ async def _save(s: AsyncSession, p: Principal, b: TradeIn) -> m.Signal:
 
 
 @router.post("/trades", status_code=201)
-async def save_draft(body: TradeIn, request: Request, p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+async def save_draft(body: TradeIn, request: Request, p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     sig = await _save(s, p, body)
     await audit(s, "signal.draft", actor=p.user, tenant_id=p.tenant_id, target_type="signal", target_id=sig.id,
                 data={"label": svc.label_of(sig)}, ip=client_ip(request))
@@ -168,7 +168,7 @@ async def save_draft(body: TradeIn, request: Request, p: Principal = Depends(req
 
 @router.post("/trades/publish", status_code=201)
 async def publish(body: PublishIn, request: Request, idempotency_key: str | None = Header(default=None, max_length=100),
-                  p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+                  p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     """Save and publish together. `agreed` stands for the statement shown next to the Publish button. Repeating the call with the same Idempotency-Key never publishes twice."""
     if idempotency_key:
         await s.execute(pg_insert(m.IdempotencyKey).values(key=idempotency_key, user_id=p.user_id, scope="desk.publish", response={},

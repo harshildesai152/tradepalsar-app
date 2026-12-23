@@ -12,11 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
 from app.config import get_settings
-from app.db import RLSContext, session_for
+from app.db import RLSContext, elevated, session_for
 from app.deps import Principal, api_error, db_for, require_member
 from app.services.chat import broker_side_ids, get_or_create_direct, member_ids, require_membership
 from app.services.common import RateLimiter, enqueue, page_limit
 from app.services.realtime import manager
+from app.services.storage import make_room
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 member_db = db_for(require_member)
@@ -43,9 +44,9 @@ async def _names(s: AsyncSession, ids) -> dict[uuid.UUID, dict]:
     ids = set(ids)
     if not ids:
         return {}
-    async with session_for(RLSContext.system()) as sys:  # display names only
-        rows = (await sys.execute(select(m.User.id, m.User.full_name, m.User.platform_role).where(m.User.id.in_(ids)))).all()
-        roles = dict((await sys.execute(select(m.TenantMember.user_id, m.TenantMember.role).where(m.TenantMember.user_id.in_(ids)))).all())
+    async with elevated(s):  # display names only
+        rows = (await s.execute(select(m.User.id, m.User.full_name, m.User.platform_role).where(m.User.id.in_(ids)))).all()
+        roles = dict((await s.execute(select(m.TenantMember.user_id, m.TenantMember.role).where(m.TenantMember.user_id.in_(ids)))).all())
     return {uid: {"name": n, "role": "admin" if pr == "admin" else roles.get(uid, "member")} for uid, n, pr in rows}
 
 
@@ -63,10 +64,10 @@ async def _message_dtos(s: AsyncSession, msgs: list[m.Message], conv_id: uuid.UU
         for r in (await s.execute(select(m.Message).where(m.Message.id.in_(reply_ids), m.Message.conversation_id == conv_id))).scalars():
             replies[r.id] = r
     names = await _names(s, {x.sender_id for x in msgs} | {r.sender_id for r in replies.values()})
-    # Receipt timestamps of the other members. Read with a system session because clients
-    # cannot see other members' rows; only the timestamps are used, never identities.
-    async with session_for(RLSContext.system()) as sys:
-        others = (await sys.execute(select(m.ConversationMember.last_read_at, m.ConversationMember.last_delivered_at).where(
+    # Receipt timestamps of the other members. Clients cannot see other members' rows;
+    # only the timestamps are used, never identities.
+    async with elevated(s):
+        others = (await s.execute(select(m.ConversationMember.last_read_at, m.ConversationMember.last_delivered_at).where(
             m.ConversationMember.conversation_id == conv_id, m.ConversationMember.user_id != viewer,
             m.ConversationMember.removed_at.is_(None)))).all()
 
@@ -94,7 +95,7 @@ async def _message_dtos(s: AsyncSession, msgs: list[m.Message], conv_id: uuid.UU
 
 
 @router.get("/conversations")
-async def list_conversations(p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def list_conversations(p: Principal = Depends(require_member), s: AsyncSession = member_db):
     CM, C, Msg = m.ConversationMember, m.Conversation, m.Message
     rows = (await s.execute(select(C, CM).join(CM, and_(CM.conversation_id == C.id, CM.user_id == p.user_id))
                             .where(CM.removed_at.is_(None)).order_by(C.last_message_at.desc().nulls_last(), C.created_at.desc()))).all()
@@ -115,8 +116,8 @@ async def list_conversations(p: Principal = Depends(require_member), s: AsyncSes
     counterpart: dict[uuid.UUID, str] = {}
     if direct_ids:
         if p.is_client:
-            async with session_for(RLSContext.system()) as sys:
-                tenant_names = dict((await sys.execute(select(C.id, m.Tenant.name).join(m.Tenant, m.Tenant.id == C.tenant_id)
+            async with elevated(s):
+                tenant_names = dict((await s.execute(select(C.id, m.Tenant.name).join(m.Tenant, m.Tenant.id == C.tenant_id)
                                                        .where(C.id.in_(direct_ids)))).all())
             counterpart = tenant_names
         else:
@@ -141,7 +142,7 @@ async def list_conversations(p: Principal = Depends(require_member), s: AsyncSes
 
 
 @router.get("/conversations/{conv_id}")
-async def conversation_detail(conv_id: uuid.UUID, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def conversation_detail(conv_id: uuid.UUID, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     conv, member = await require_membership(s, p, conv_id)
     out = {"id": str(conv.id), "kind": conv.kind, "title": conv.title, "can_post": _can_post(p, conv, member),
            "signal_id": str(conv.signal_id) if conv.signal_id else None,
@@ -156,7 +157,7 @@ async def conversation_detail(conv_id: uuid.UUID, p: Principal = Depends(require
 
 @router.get("/conversations/{conv_id}/messages")
 async def list_messages(conv_id: uuid.UUID, before: datetime | None = None, after: datetime | None = None, limit: int = 40,
-                        p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+                        p: Principal = Depends(require_member), s: AsyncSession = member_db):
     conv, _ = await require_membership(s, p, conv_id)
     lim = page_limit(limit, 40, 100)
     q = select(m.Message).where(m.Message.conversation_id == conv.id)
@@ -172,10 +173,9 @@ async def list_messages(conv_id: uuid.UUID, before: datetime | None = None, afte
     return {"items": await _message_dtos(s, rows, conv.id, p.user_id), "has_more": has_more}
 
 
-async def _archived(group_id: uuid.UUID) -> bool:
-    async with session_for(RLSContext.system()) as sys:
-        g = await sys.get(m.ClientGroup, group_id)
-        return g is not None and g.archived_at is not None
+async def _archived(s: AsyncSession, group_id: uuid.UUID) -> bool:
+    async with elevated(s):
+        return (await s.execute(select(m.ClientGroup.archived_at).where(m.ClientGroup.id == group_id))).scalar_one_or_none() is not None
 
 
 class SendIn(BaseModel):
@@ -188,13 +188,13 @@ class SendIn(BaseModel):
 
 
 @router.post("/conversations/{conv_id}/messages", status_code=201)
-async def send_message(conv_id: uuid.UUID, body: SendIn, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def send_message(conv_id: uuid.UUID, body: SendIn, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     if not send_limiter.allow(str(p.user_id)):
         raise api_error(429, "RATE_LIMITED", "You're sending messages too quickly. Wait a few seconds.")
     conv, member = await require_membership(s, p, conv_id)
     if not _can_post(p, conv, member):
         raise api_error(403, "READ_ONLY", "Only your sub-broker can post in this conversation.")
-    if conv.group_id and await _archived(conv.group_id):
+    if conv.group_id and await _archived(s, conv.group_id):
         raise api_error(403, "ARCHIVED", "This channel is archived.")
     if body.announcement and (p.is_client or conv.kind != "group"):
         raise api_error(403, "FORBIDDEN", "Announcements can only be sent by your AP, in a channel.")
@@ -240,7 +240,7 @@ class ReadIn(BaseModel):
 
 
 @router.post("/conversations/{conv_id}/read")
-async def mark_read(conv_id: uuid.UUID, body: ReadIn, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def mark_read(conv_id: uuid.UUID, body: ReadIn, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     conv, member = await require_membership(s, p, conv_id)
     if member is None:
         return {"ok": True}
@@ -250,16 +250,15 @@ async def mark_read(conv_id: uuid.UUID, body: ReadIn, p: Principal = Depends(req
     if member.last_delivered_at is None or ts > member.last_delivered_at:
         member.last_delivered_at = ts
     await s.commit()
-    # A client's own session cannot see the other members, so the list of sockets to tell comes from a system read.
-    async with session_for(RLSContext.system()) as sys:
-        others = [u for u in await member_ids(sys, conv.id) if u != p.user_id]
+    async with elevated(s):  # a client cannot see the other members; this list only decides which sockets to tell
+        others = [u for u in await member_ids(s, conv.id) if u != p.user_id]
     await manager.publish_to_users(others, "message.read", {"conversation_id": str(conv.id), "user_id": str(p.user_id),
                                                             "up_to": member.last_read_at})
     return {"ok": True}
 
 
 @router.post("/conversations/{conv_id}/delivered")
-async def mark_delivered(conv_id: uuid.UUID, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def mark_delivered(conv_id: uuid.UUID, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     conv, member = await require_membership(s, p, conv_id)
     if member:
         member.last_delivered_at = m.utcnow()
@@ -269,7 +268,7 @@ async def mark_delivered(conv_id: uuid.UUID, p: Principal = Depends(require_memb
 
 @router.post("/conversations/{conv_id}/messages/{msg_id}/pin")
 async def pin(conv_id: uuid.UUID, msg_id: uuid.UUID, pinned: bool = True, p: Principal = Depends(require_member),
-              s: AsyncSession = Depends(member_db)):
+              s: AsyncSession = member_db):
     conv, member = await require_membership(s, p, conv_id)
     if p.is_client:
         raise api_error(403, "FORBIDDEN", "Only your sub-broker can pin messages.")
@@ -288,7 +287,7 @@ class FlagsIn(BaseModel):
 
 
 @router.patch("/conversations/{conv_id}/flags")
-async def set_flags(conv_id: uuid.UUID, body: FlagsIn, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def set_flags(conv_id: uuid.UUID, body: FlagsIn, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     conv, _ = await require_membership(s, p, conv_id)
     if p.is_client:
         raise api_error(403, "FORBIDDEN", "Only your AP can organise the inbox.")
@@ -301,7 +300,7 @@ async def set_flags(conv_id: uuid.UUID, body: FlagsIn, p: Principal = Depends(re
 
 
 @router.get("/conversations/{conv_id}/pinned")
-async def pinned(conv_id: uuid.UUID, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def pinned(conv_id: uuid.UUID, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     conv, _ = await require_membership(s, p, conv_id)
     rows = (await s.execute(select(m.Message).where(m.Message.conversation_id == conv.id, m.Message.pinned_at.is_not(None))
                             .order_by(m.Message.pinned_at.desc()).limit(20))).scalars().all()
@@ -309,7 +308,7 @@ async def pinned(conv_id: uuid.UUID, p: Principal = Depends(require_member), s: 
 
 
 @router.get("/search")
-async def search(q: str, limit: int = 30, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def search(q: str, limit: int = 30, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     term = q.strip()
     if len(term) < 2:
         raise api_error(422, "QUERY_TOO_SHORT", "Type at least two characters.")
@@ -358,7 +357,7 @@ async def open_direct(body: DirectIn, p: Principal = Depends(require_member)):
 
 @router.post("/conversations/{conv_id}/attachments", status_code=201)
 async def upload(conv_id: uuid.UUID, file: UploadFile = File(...), p: Principal = Depends(require_member),
-                 s: AsyncSession = Depends(member_db)):
+                 s: AsyncSession = member_db):
     conv, member = await require_membership(s, p, conv_id)
     if not _can_post(p, conv, member):
         raise api_error(403, "READ_ONLY", "You cannot post in this conversation.")
@@ -371,6 +370,7 @@ async def upload(conv_id: uuid.UUID, file: UploadFile = File(...), p: Principal 
         raise api_error(413, "TOO_LARGE", f"Files can be up to {limit // (1024 * 1024)} MB.")
     if not data.startswith(ALLOWED_TYPES[ctype]) or (ctype == "image/webp" and data[8:12] != b"WEBP"):
         raise api_error(415, "TYPE_MISMATCH", "The file's contents don't match its type.")
+    await make_room(s, conv.tenant_id, len(data))
     name = (file.filename or "file").replace("/", "_").replace("\\", "_")[:200]
     att = m.MessageAttachment(tenant_id=conv.tenant_id, conversation_id=conv.id, uploader_id=p.user_id, filename=name,
                               content_type=ctype, size_bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
@@ -382,7 +382,7 @@ async def upload(conv_id: uuid.UUID, file: UploadFile = File(...), p: Principal 
 
 
 @router.get("/attachments/{att_id}")
-async def download(att_id: uuid.UUID, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def download(att_id: uuid.UUID, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     att = await s.get(m.MessageAttachment, att_id)
     if att is None:
         raise api_error(404, "NOT_FOUND", "File not found.")
@@ -398,7 +398,7 @@ async def download(att_id: uuid.UUID, p: Principal = Depends(require_member), s:
 
 
 @router.post("/conversations/{conv_id}/mute")
-async def mute(conv_id: uuid.UUID, muted: bool = True, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def mute(conv_id: uuid.UUID, muted: bool = True, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     conv, member = await require_membership(s, p, conv_id)
     if member:
         member.muted = muted

@@ -22,6 +22,7 @@ from app.routers.chat import ALLOWED_TYPES
 from app.security import decrypt_bytes, encrypt, encrypt_bytes, hash_password, password_problems
 from app.services import permissions as perm
 from app.services.common import RateLimiter, audit, enqueue
+from app.services.storage import make_room
 
 router = APIRouter(prefix="/api", tags=["verification"])
 admin_db = db_for(require_admin)
@@ -87,7 +88,7 @@ class RegistrationIn(BaseModel):
 
 @router.put("/broker/registration")
 async def set_registration(body: RegistrationIn, request: Request, p: Principal = Depends(require_workspace),
-                           s: AsyncSession = Depends(owner_db)):
+                           s: AsyncSession = owner_db):
     t = await own_tenant(s, p)
     # A changed fact needs a fresh review of the checks that depend on it.
     recheck = {
@@ -118,7 +119,7 @@ async def set_registration(body: RegistrationIn, request: Request, p: Principal 
 
 @router.post("/broker/verification/{step}", status_code=201)
 async def submit_check(step: str, request: Request, value: str = Form(max_length=200), file: UploadFile = File(...),
-                       p: Principal = Depends(require_workspace), s: AsyncSession = Depends(owner_db)):
+                       p: Principal = Depends(require_workspace), s: AsyncSession = owner_db):
     t = await own_tenant(s, p)
     if step not in perm.steps_for(t.kinds or ["AP"]):
         raise api_error(404, "NOT_FOUND", "This check does not apply to your registration type.")
@@ -135,6 +136,7 @@ async def submit_check(step: str, request: Request, value: str = Form(max_length
         raise api_error(409, "IN_REVIEW", "This check is already being reviewed.")
     if current and current.status == "approved" and current.valid_until and current.valid_until - m.utcnow() > perm.REVERIFY / 6:
         raise api_error(409, "STILL_VALID", "This check is approved. You can renew it in its last two months.")
+    await make_room(s, t.id, len(data))
     name = re.sub(r"[\\/\x00-\x1f]", "_", file.filename or "document")[:200]
     c = m.VerificationCheck(tenant_id=t.id, step=step, status="review", value_enc=encrypt(clean), value_shown=shown, doc_name=name,
                             doc_type=ctype, doc_enc=encrypt_bytes(data), submitted_by=p.user_id)
@@ -147,23 +149,21 @@ async def submit_check(step: str, request: Request, value: str = Form(max_length
 
 
 @router.post("/broker/join-code")
-async def rotate_join_code(request: Request, p: Principal = Depends(require_broker), s: AsyncSession = Depends(db_for(require_broker))):
+async def rotate_join_code(request: Request, p: Principal = Depends(require_broker), s: AsyncSession = db_for(require_broker)):
     t = await s.get(m.Tenant, p.tenant_id)
     if not (await perm.rights_for(s, t)).verified:
         raise api_error(403, "NOT_VERIFIED", "Complete your verification to invite clients.")
-    async with session_for(RLSContext.system()) as sys:  # the uniqueness check spans workspaces
-        t = await sys.get(m.Tenant, p.tenant_id)
-        await new_join_code(sys, t)
-        await audit(sys, "invite.new_code", actor=p.user, tenant_id=t.id, target_type="tenant", target_id=t.id, ip=client_ip(request))
-        await sys.commit()
-        return {"code": t.join_code}
+    await new_join_code(s, t)
+    await audit(s, "invite.new_code", actor=p.user, tenant_id=t.id, target_type="tenant", target_id=t.id, ip=client_ip(request))
+    await s.commit()
+    return {"code": t.join_code}
 
 
 # --- reviewer --------------------------------------------------------------------------
 
 
 @router.get("/admin/verification/{check_id}/document")
-async def document(check_id: uuid.UUID, request: Request, p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+async def document(check_id: uuid.UUID, request: Request, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     c = await s.get(m.VerificationCheck, check_id, options=[undefer(m.VerificationCheck.doc_enc)])
     if c is None:
         raise api_error(404, "NOT_FOUND", "Document not found.")
@@ -186,7 +186,7 @@ class DecisionIn(BaseModel):
 
 @router.post("/admin/verification/{check_id}/decide")
 async def decide(check_id: uuid.UUID, body: DecisionIn, request: Request, p: Principal = Depends(require_admin),
-                 s: AsyncSession = Depends(admin_db)):
+                 s: AsyncSession = admin_db):
     c = (await s.execute(select(m.VerificationCheck).where(m.VerificationCheck.id == check_id).with_for_update())).scalar_one_or_none()
     if c is None:
         raise api_error(404, "NOT_FOUND", "Check not found.")

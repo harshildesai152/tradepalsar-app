@@ -1,6 +1,7 @@
 "use client";
 
 import { api, get, patch, post, put } from "./api";
+import { smaller } from "./image";
 import { enablePush } from "./push";
 import { isConnected, keepConnected, listen, watchConnection } from "./realtime";
 
@@ -109,7 +110,7 @@ export function createDesk(app, myId) {
       const attachment_ids = [];
       if (a.image) {
         const form = new FormData();
-        form.append("file", a.image);
+        form.append("file", await smaller(a.image, 1600));
         attachment_ids.push((await api(`/api/chat/conversations/${id}/attachments`, { method: "POST", form })).id);
       }
       await post(`/api/chat/conversations/${id}/messages`, {
@@ -150,7 +151,7 @@ export function createDesk(app, myId) {
     "verify.submit": async (a) => {
       const form = new FormData();
       form.append("value", a.value);
-      form.append("file", a.file);
+      form.append("file", await smaller(a.file, 2200));
       await api(`/api/broker/verification/${a.step}`, { method: "POST", form });
       return read("aps", "audit");
     },

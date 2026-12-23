@@ -88,6 +88,7 @@ async def enqueue(
         .on_conflict_do_nothing(index_elements=["dedupe_key"])
     )
     await s.execute(stmt)
+    s.info["queued"] = True  # wakes the worker when this transaction ends (services/outbox.py)
 
 
 _ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"

@@ -1,6 +1,6 @@
 """Read model for the AP and client apps: everything one person may see, in one response.
 
-Main reads run in the caller's row-level-security session. The few system reads below fetch
+Main reads run with the caller's row-level-security rights. The few elevated reads below fetch
 display labels or receipt times, only for ids the caller has already been shown.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
-from app.db import RLSContext, session_for
+from app.db import elevated
 from app.deps import Principal
 from app.services import permissions as perm
 from app.services.signals import label_of, position_of
@@ -54,10 +54,10 @@ async def _aps(s: AsyncSession, p: Principal) -> list[dict]:
         checks = await perm.current_checks(s, [t.id for t in tenants])
         now = m.utcnow()
         return [ap_dto(t, checks[t.id], perm.rights(t, checks[t.id], now, mode="live"), True) for t in tenants]
-    async with session_for(RLSContext.system()) as sys:
-        t = await sys.get(m.Tenant, p.tenant_id)
-        checks = (await perm.current_checks(sys, [t.id]))[t.id]
-        return [ap_dto(t, checks, await perm.rights_for(sys, t), p.is_broker)]
+    async with elevated(s):
+        t = await s.get(m.Tenant, p.tenant_id)
+        checks = (await perm.current_checks(s, [t.id]))[t.id]
+        return [ap_dto(t, checks, await perm.rights_for(s, t), p.is_broker)]
 
 
 async def _clients(s: AsyncSession, p: Principal) -> list[dict]:
@@ -137,19 +137,19 @@ async def _trades(s: AsyncSession, p: Principal) -> list[dict]:
     ids = [x.id for x in sigs]
     if not ids:
         return []
-    async with session_for(RLSContext.system()) as sys:  # events and audience of trades already visible to the caller
+    async with elevated(s):  # events and audience of trades already visible to the caller
         outcomes: dict[uuid.UUID, list] = {}
-        for o in (await sys.execute(select(m.SignalOutcome).where(m.SignalOutcome.signal_id.in_(ids)))).scalars():
+        for o in (await s.execute(select(m.SignalOutcome).where(m.SignalOutcome.signal_id.in_(ids)))).scalars():
             outcomes.setdefault(o.signal_id, []).append(o)
         events: dict[uuid.UUID, list] = {}
-        for e in (await sys.execute(select(m.SignalEvent).where(m.SignalEvent.signal_id.in_(ids), m.SignalEvent.event_type.in_(_EVENT))
+        for e in (await s.execute(select(m.SignalEvent).where(m.SignalEvent.signal_id.in_(ids), m.SignalEvent.event_type.in_(_EVENT))
                                     .order_by(m.SignalEvent.created_at))).scalars():
             events.setdefault(e.signal_id, []).append(e)
         groups: dict[uuid.UUID, list[str]] = {}
-        for sid, gid in (await sys.execute(select(m.SignalAudience.signal_id, m.SignalAudience.group_id).where(
+        for sid, gid in (await s.execute(select(m.SignalAudience.signal_id, m.SignalAudience.group_id).where(
                 m.SignalAudience.signal_id.in_(ids), m.SignalAudience.group_id.is_not(None)))).all():
             groups.setdefault(sid, []).append(str(gid))
-        name = (await sys.get(m.Tenant, p.tenant_id)).name
+        name = (await s.get(m.Tenant, p.tenant_id)).name
     out = []
     for x in sigs:
         pos = position_of(outcomes.get(x.id, []))
@@ -200,25 +200,27 @@ async def messages(s: AsyncSession, p: Principal, conv_id: uuid.UUID | None = No
     atts: dict[uuid.UUID, m.MessageAttachment] = {}
     for a in (await s.execute(select(m.MessageAttachment).where(m.MessageAttachment.message_id.in_([x.id for x in rows])))).scalars():
         atts.setdefault(a.message_id, a)
-    async with session_for(RLSContext.system()) as sys:  # receipt times only; names of members are never returned to clients
-        receipts = (await sys.execute(select(m.ConversationMember, m.TenantMember.role).join(
-            m.TenantMember, m.TenantMember.user_id == m.ConversationMember.user_id).where(
-            m.ConversationMember.conversation_id.in_({x.conversation_id for x in rows}), m.ConversationMember.removed_at.is_(None)))).all()
+    CM, TM = m.ConversationMember, m.TenantMember
+    people = select(CM.conversation_id, CM.user_id, CM.last_read_at, CM.last_delivered_at, TM.role).join(TM, TM.user_id == CM.user_id).where(
+        CM.conversation_id.in_({x.conversation_id for x in rows}), CM.removed_at.is_(None))
+    if p.is_client:  # a client only learns whether the AP has read a message
+        people = people.where(TM.role != "client")
+    async with elevated(s):  # receipt times only; names of members are never returned to clients
+        receipts = (await s.execute(people)).all()
     team: dict[uuid.UUID, set] = {}
     client_read: dict[uuid.UUID, list] = {}
     client_got: dict[uuid.UUID, list] = {}
     team_read: dict[uuid.UUID, datetime] = {}
-    for cm, role in receipts:
-        cid = cm.conversation_id
+    for cid, uid, read_at, got_at, role in receipts:
         if role == "client":
-            if cm.last_read_at:
-                client_read.setdefault(cid, []).append(cm.last_read_at)
-            if cm.last_delivered_at:
-                client_got.setdefault(cid, []).append(cm.last_delivered_at)
+            if read_at:
+                client_read.setdefault(cid, []).append(read_at)
+            if got_at:
+                client_got.setdefault(cid, []).append(got_at)
         else:
-            team.setdefault(cid, set()).add(cm.user_id)
-            if cm.last_read_at:
-                team_read[cid] = max(cm.last_read_at, team_read.get(cid, cm.last_read_at))
+            team.setdefault(cid, set()).add(uid)
+            if read_at:
+                team_read[cid] = max(read_at, team_read.get(cid, read_at))
     for d in (client_read, client_got):
         for v in d.values():
             v.sort()

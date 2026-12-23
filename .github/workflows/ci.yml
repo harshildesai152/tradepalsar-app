@@ -43,12 +43,13 @@ jobs:
           cache: pip
           cache-dependency-path: apps/api/requirements*.txt
       - run: pip install -r requirements-dev.txt
-      # Not a superuser: row-level security is skipped for superusers, and the tests must see it work.
+      # Like the default role of the hosted database: no superuser, but allowed to skip row-level security.
+      # The tests show that the app keeps workspaces apart all the same.
       - name: Create the test database
         env:
           PGPASSWORD: postgres
         run: |
-          psql -h 127.0.0.1 -U postgres -c "create role tp login password 'tp' nosuperuser"
+          psql -h 127.0.0.1 -U postgres -c "create role tp login password 'tp' nosuperuser createrole bypassrls"
           psql -h 127.0.0.1 -U postgres -c "create database tp_test owner tp"
       - run: pytest -q
 

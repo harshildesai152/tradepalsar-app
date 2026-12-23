@@ -1,7 +1,5 @@
 """Trade Chat: membership, isolation, delivery, receipts, retries, attachments, WebSocket."""
-import uuid
 
-from sqlalchemy import func, select
 
 from app import models as m
 from app.db import RLSContext, session_for
@@ -171,7 +169,6 @@ async def test_messages_cannot_be_deleted_in_db(client):
 
 def test_websocket_requires_auth_and_receives_events():
     """Uses Starlette's sync TestClient for the socket handshake."""
-    import asyncio
 
     from fastapi.testclient import TestClient
 

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
 from app.config import get_settings
+from app.db import elevated
 from app.deps import (
     Principal, api_error, client_ip, current_principal, db_for, require_broker, require_client, require_member,
 )
@@ -32,7 +33,7 @@ CATEGORY_GROUPS = {
 
 @router.get("/notifications")
 async def list_notifications(category: str | None = None, before: datetime | None = None, limit: int = 30,
-                             p: Principal = Depends(current_principal), s: AsyncSession = Depends(any_db)):
+                             p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     q = select(m.Notification).where(m.Notification.user_id == p.user_id)
     if category in CATEGORY_GROUPS:
         q = q.where(m.Notification.category.in_(CATEGORY_GROUPS[category]))
@@ -51,7 +52,7 @@ async def list_notifications(category: str | None = None, before: datetime | Non
 
 
 @router.post("/notifications/{notif_id}/read")
-async def read_one(notif_id: uuid.UUID, p: Principal = Depends(current_principal), s: AsyncSession = Depends(any_db)):
+async def read_one(notif_id: uuid.UUID, p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     await s.execute(update(m.Notification).where(m.Notification.id == notif_id, m.Notification.user_id == p.user_id,
                                                  m.Notification.read_at.is_(None)).values(read_at=m.utcnow()))
     await s.commit()
@@ -59,7 +60,7 @@ async def read_one(notif_id: uuid.UUID, p: Principal = Depends(current_principal
 
 
 @router.post("/notifications/read-all")
-async def read_all(p: Principal = Depends(current_principal), s: AsyncSession = Depends(any_db)):
+async def read_all(p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     await mark_all_read(s, p.user_id)
     await s.commit()
     return {"ok": True}
@@ -74,7 +75,7 @@ class PrefsIn(BaseModel):
 
 
 @router.get("/notification-preferences")
-async def get_prefs(p: Principal = Depends(current_principal), s: AsyncSession = Depends(any_db)):
+async def get_prefs(p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     pref = await s.get(m.NotificationPreference, p.user_id) or m.NotificationPreference(
         user_id=p.user_id, push_signals=True, push_signal_updates=True, push_messages=True, push_announcements=True,
         show_details_in_push=False)
@@ -86,7 +87,7 @@ async def get_prefs(p: Principal = Depends(current_principal), s: AsyncSession =
 
 
 @router.put("/notification-preferences")
-async def put_prefs(body: PrefsIn, p: Principal = Depends(current_principal), s: AsyncSession = Depends(any_db)):
+async def put_prefs(body: PrefsIn, p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     await s.execute(pg_insert(m.NotificationPreference).values(user_id=p.user_id, updated_at=m.utcnow(), **body.model_dump())
                     .on_conflict_do_update(index_elements=["user_id"], set_={**body.model_dump(), "updated_at": m.utcnow()}))
     await s.commit()
@@ -101,19 +102,17 @@ class DeviceIn(BaseModel):
 
 @router.post("/push/devices", status_code=201)
 async def register_device(body: DeviceIn, request: Request, p: Principal = Depends(current_principal),
-                          s: AsyncSession = Depends(any_db)):
+                          s: AsyncSession = any_db):
     if not body.endpoint.startswith("https://"):
         raise api_error(422, "INVALID_ENDPOINT", "Push endpoint must be HTTPS.")
-    from app.db import RLSContext, session_for
-
     # The endpoint is unique per browser; re-registering moves it to the current user.
-    async with session_for(RLSContext.system()) as sys:
-        await sys.execute(pg_insert(m.PushDevice).values(
+    async with elevated(s):
+        await s.execute(pg_insert(m.PushDevice).values(
             id=uuid.uuid4(), user_id=p.user_id, endpoint=body.endpoint, p256dh=body.p256dh, auth=body.auth,
             user_agent=(request.headers.get("user-agent") or "")[:255], created_at=m.utcnow(),
         ).on_conflict_do_update(index_elements=["endpoint"], set_={
             "user_id": p.user_id, "p256dh": body.p256dh, "auth": body.auth, "disabled_at": None}))
-        await sys.commit()
+        await s.commit()
     return {"ok": True}
 
 
@@ -122,7 +121,7 @@ class DeviceDel(BaseModel):
 
 
 @router.post("/push/devices/remove")
-async def remove_device(body: DeviceDel, p: Principal = Depends(current_principal), s: AsyncSession = Depends(any_db)):
+async def remove_device(body: DeviceDel, p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     await s.execute(update(m.PushDevice).where(m.PushDevice.endpoint == body.endpoint, m.PushDevice.user_id == p.user_id)
                     .values(disabled_at=m.utcnow()))
     await s.commit()
@@ -214,7 +213,7 @@ async def preview_announcement(body: AnnouncementIn, p: Principal = Depends(curr
 
 
 @router.get("/announcements")
-async def list_announcements(limit: int = 30, p: Principal = Depends(current_principal), s: AsyncSession = Depends(any_db)):
+async def list_announcements(limit: int = 30, p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     lim = page_limit(limit)
     if p.is_admin:
         q = select(m.Announcement, m.AnnouncementRecipient.read_at.label("r")).outerjoin(
@@ -230,10 +229,8 @@ async def list_announcements(limit: int = 30, p: Principal = Depends(current_pri
         AR = m.AnnouncementRecipient
         q = select(m.Announcement, AR.read_at.label("r")).join(AR, AR.announcement_id == m.Announcement.id).where(AR.user_id == p.user_id)
     rows = (await s.execute(q.order_by(m.Announcement.created_at.desc()).limit(lim))).all()
-    from app.db import RLSContext, session_for
-
-    async with session_for(RLSContext.system()) as sys:
-        tnames = dict((await sys.execute(select(m.Tenant.id, m.Tenant.name))).all()) if rows else {}
+    async with elevated(s):  # the names of the senders
+        tnames = dict((await s.execute(select(m.Tenant.id, m.Tenant.name).where(m.Tenant.id.in_({a.tenant_id for a, _ in rows})))).all()) if rows else {}
     return [{"id": str(a.id), "title": a.title, "body": a.body, "priority": a.priority, "created_at": a.created_at,
              "from": "Trade Pulsar" if a.tenant_id == m.PLATFORM_TENANT_ID else tnames.get(a.tenant_id),
              "mine": (a.author_id == p.user_id) or (p.is_broker and a.tenant_id == p.tenant_id),
@@ -242,7 +239,7 @@ async def list_announcements(limit: int = 30, p: Principal = Depends(current_pri
 
 
 @router.post("/announcements/{ann_id}/read")
-async def read_announcement(ann_id: uuid.UUID, p: Principal = Depends(current_principal), s: AsyncSession = Depends(any_db)):
+async def read_announcement(ann_id: uuid.UUID, p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     await s.execute(update(m.AnnouncementRecipient).where(m.AnnouncementRecipient.announcement_id == ann_id,
                                                           m.AnnouncementRecipient.user_id == p.user_id,
                                                           m.AnnouncementRecipient.read_at.is_(None)).values(read_at=m.utcnow()))
@@ -260,7 +257,7 @@ class TicketIn(BaseModel):
 
 
 @router.post("/support/tickets", status_code=201)
-async def create_ticket(body: TicketIn, request: Request, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def create_ticket(body: TicketIn, request: Request, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     if p.is_admin:
         raise api_error(422, "NOT_FOR_ADMIN", "Admins manage tickets from the admin console.")
     t = m.SupportTicket(tenant_id=p.tenant_id, user_id=p.user_id, kind=body.kind, subject=body.subject.strip(), body=body.body.strip())
@@ -273,7 +270,7 @@ async def create_ticket(body: TicketIn, request: Request, p: Principal = Depends
 
 
 @router.get("/support/tickets")
-async def list_tickets(status: str | None = None, p: Principal = Depends(require_member), s: AsyncSession = Depends(member_db)):
+async def list_tickets(status: str | None = None, p: Principal = Depends(require_member), s: AsyncSession = member_db):
     q = select(m.SupportTicket, m.User.full_name).join(m.User, m.User.id == m.SupportTicket.user_id)
     if p.is_client:
         q = q.where(m.SupportTicket.user_id == p.user_id)
@@ -294,7 +291,7 @@ class TicketReplyIn(BaseModel):
 
 @router.post("/support/tickets/{ticket_id}/replies", status_code=201)
 async def reply_ticket(ticket_id: uuid.UUID, body: TicketReplyIn, request: Request, p: Principal = Depends(require_broker),
-                       s: AsyncSession = Depends(broker_db)):
+                       s: AsyncSession = broker_db):
     t = await s.get(m.SupportTicket, ticket_id, with_for_update=True)
     if t is None or t.tenant_id != p.tenant_id:
         raise api_error(404, "NOT_FOUND", "Ticket not found.")
@@ -324,7 +321,7 @@ class TicketUpdateIn(BaseModel):
 
 @router.patch("/support/tickets/{ticket_id}")
 async def update_ticket(ticket_id: uuid.UUID, body: TicketUpdateIn, request: Request, p: Principal = Depends(require_member),
-                        s: AsyncSession = Depends(member_db)):
+                        s: AsyncSession = member_db):
     if p.is_client:
         raise api_error(403, "FORBIDDEN", "Only your sub-broker or Trade Pulsar can update tickets.")
     t = await s.get(m.SupportTicket, ticket_id)

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 (in progress), one working app on the existing database, not deployed
+
+### Shared database
+- **The app uses the database TradePulse already has**, in a schema of its own. Every transaction runs as a role that has no rights on TradePulse's tables and cannot skip row-level security. The server refuses to start if that protection would not apply. Tested against a database that also holds TradePulse-like tables, directly and through a transaction pooler like Neon's.
+- **The database can sleep.** The delivery worker no longer asks for work every second. It wakes when something is saved, or when a retry or an expiry is due. `/api/health` does not use the database; the new `/api/ready` does.
+- **One request, one connection.** Some pages held one connection while waiting for a second, which could lock up when many people load at once. A slow download no longer keeps a connection busy.
+- **Files are limited** to 3 MB each and 60 MB per workspace, and stop before the database is full. Photos are made smaller on the phone before they are sent. Unused uploads and old working data are cleared once a day; trades, messages, consents and the audit log are never removed.
+- When the database does not answer, the app says so and asks to try again, instead of a general error.
+
 ## 0.3.1 (2026-12-23), keyboard, not deployed
 
 - **Up and Down keys** now change every number: lots, quantity, lot size and strike did not react before. Lots move by 1, prices by 0.05, strikes to the next real strike. With Shift they move ten steps. Holding the key keeps counting. An empty box starts at a sensible number.

@@ -1,13 +1,30 @@
 # Deployment
 
 Nothing in this repository deploys itself. Every step below needs the owner's go-ahead,
-and none of them touches the existing `tradepalsar` site, its Render service or its Neon database.
+and none of them changes the existing `tradepalsar` site, its Render service or its tables.
 
-## 1. Database (owner action)
-Create a **new** Neon project or branch for this app. Copy its connection string as
-`postgresql+asyncpg://USER:PASSWORD@HOST/DB?ssl=require` into the API's `DATABASE_URL`.
-Migrations are additive and run with `alembic upgrade head` (Render runs it before each deploy).
-The app role must **not** be a superuser or have `BYPASSRLS`, or row-level security is skipped.
+## 1. Database: the one TradePulse already uses
+Give the API the same `DATABASE_URL` as the TradePulse backend, exactly as it is (`postgres://`,
+`?sslmode=require&channel_binding=require` and the `-pooler` address all work).
+
+`alembic upgrade head` (Render runs it before each deploy) then creates, in that database:
+
+- the schema `tradepulsar_app`, with every table of this app. TradePulse keeps its tables in `public`;
+  some have the same name (`users`, `signals`), and the two never meet.
+- the role `tradepulsar_app_rw`. It cannot log in, cannot skip row-level security, and has rights only
+  in that schema. The API switches to it in every transaction, so even a mistake in a query cannot read
+  or change TradePulse data. The API refuses to start if row-level security would not apply.
+
+To remove the app completely: `DROP SCHEMA tradepulsar_app CASCADE; DROP ROLE tradepulsar_app_rw;`
+
+What keeps the shared database healthy:
+
+- **It may sleep.** The API runs no query on a timer. `/api/health`, which Render calls every few seconds,
+  does not touch the database; `/api/ready` does.
+- **Few connections.** At most 8 (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`), one per request.
+- **Files are limited.** 3 MB each, 60 MB per workspace, and none at all once the whole database, TradePulse
+  included, reaches `DATABASE_SIZE_LIMIT_MB` (900, for a plan with 1 GB). Messages and trades go on.
+- **No endless queries.** Every statement stops after 15 seconds.
 
 ## 2. API on Render
 `render.yaml` describes one new web service, `tradepulsar-app-api` (Starter plan, always on,
@@ -47,3 +64,4 @@ cd apps/api && python scripts/e2e_smoke.py --web https://<vercel-url> --ws wss:/
   --admin-email ... --admin-password ... --admin-totp-secret ...
 ```
 It creates a throwaway broker and client (`smoke-*@example.com`), so run it on a staging database.
+

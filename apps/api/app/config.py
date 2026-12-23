@@ -6,6 +6,8 @@ refuses to boot with a dev secret when APP_ENV=production.
 from __future__ import annotations
 
 from functools import lru_cache
+import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -22,8 +24,15 @@ class Settings(BaseSettings):
     public_app_url: str = "http://localhost:3000"  # used in invite links
 
     database_url: str = "postgresql+asyncpg://tp:tp@127.0.0.1:5432/tp_dev"
-    db_pool_size: int = 5
-    db_max_overflow: int = 10
+    # The app keeps every table in a schema of its own, so it can share a database with another
+    # application (TradePulse keeps its tables in `public`, and some of the names are the same).
+    db_schema: str = "tradepulsar_app"
+    # Every transaction switches to this role: it cannot log in, cannot skip row-level security and has
+    # rights only in the schema above. `alembic upgrade head` creates it. Empty = stay on the login role.
+    db_role: str = "tradepulsar_app_rw"
+    db_pool_size: int = 3
+    db_max_overflow: int = 5
+    db_statement_timeout_ms: int = 15000
 
     jwt_secret: str = DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
@@ -53,8 +62,11 @@ class Settings(BaseSettings):
     # Weekday exchange holidays, comma-separated YYYY-MM-DD. Update every December from the exchange circular.
     market_holidays: str = "2026-12-25,2027-01-26"
 
-    max_upload_bytes: int = 10 * 1024 * 1024
-    outbox_poll_seconds: float = 1.0
+    # Files live in the database, which is small and shared: keep each one small, and stop taking
+    # files (never messages or trades) before the database is full.
+    max_upload_bytes: int = 3 * 1024 * 1024
+    workspace_storage_mb: int = 60
+    database_size_limit_mb: int = 900
     run_background_workers: bool = True
 
     auth_rate_limit: int = 10
@@ -65,11 +77,26 @@ class Settings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def _asyncpg_url(cls, v: str) -> str:
-        """Accept the plain postgres:// URLs that hosts hand out and use the asyncpg driver."""
-        for prefix in ("postgres://", "postgresql://"):
-            if v.startswith(prefix):
-                v = "postgresql+asyncpg://" + v[len(prefix):]
-        return v.replace("sslmode=require", "ssl=require")
+        """Accept the address exactly as the host shows it (postgres://...?sslmode=require&channel_binding=require).
+
+        The asyncpg driver takes `ssl` instead of `sslmode` and refuses parameters it does not know.
+        """
+        parts = urlsplit(v.strip().strip("'\""))
+        if parts.scheme.split("+")[0] not in ("postgres", "postgresql"):
+            raise ValueError("DATABASE_URL must be a PostgreSQL address")
+        query = dict(parse_qsl(parts.query))
+        ssl = query.get("ssl") or query.get("sslmode")
+        return urlunsplit(("postgresql+asyncpg", parts.netloc, parts.path, urlencode({"ssl": ssl}) if ssl else "", ""))
+
+    @field_validator("db_schema", "db_role")
+    @classmethod
+    def _plain_name(cls, v: str, info) -> str:
+        """These names go into SQL, and the schema must never be the one TradePulse uses."""
+        if info.field_name == "db_role" and not v:
+            return v
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,60}", v) or v.startswith("pg_") or v in ("public", "information_schema", "none"):
+            raise ValueError(f"{info.field_name.upper()} must be a name of its own: small letters, digits and _")
+        return v
 
     @property
     def cors_origin_list(self) -> list[str]:

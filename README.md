@@ -24,7 +24,8 @@ How verification, publishing rights and trades work: `docs/AP_PLATFORM.md`.
 
 ## Run locally
 
-Needs Python 3.13, Node 22 and PostgreSQL 16 with a non-superuser role.
+Needs Python 3.13, Node 22 and PostgreSQL 14 or newer. The database role must be able to create roles
+(`CREATE ROLE tp LOGIN PASSWORD 'tp' CREATEROLE BYPASSRLS`, like the default role of a hosted database).
 
 ```
 createdb tp_dev && createdb tp_test

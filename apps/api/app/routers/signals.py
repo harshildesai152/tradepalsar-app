@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
+from app.db import elevated
 from app.deps import Principal, api_error, client_ip, current_principal, db_for, require_client
 from app.services import signals as svc
 from app.services.chat import get_or_create_signal_conversation
@@ -139,10 +140,8 @@ async def _publisher_names(s: AsyncSession, sigs: list[m.Signal]) -> dict[uuid.U
     tids = {x.tenant_id for x in sigs}
     if not tids:
         return {}
-    from app.db import RLSContext, session_for  # tenant names are public labels
-
-    async with session_for(RLSContext.system()) as sys:
-        rows = (await sys.execute(select(m.Tenant.id, m.Tenant.name, m.Tenant.kind).where(m.Tenant.id.in_(tids)))).all()
+    async with elevated(s):  # tenant names are public labels
+        rows = (await s.execute(select(m.Tenant.id, m.Tenant.name, m.Tenant.kind).where(m.Tenant.id.in_(tids)))).all()
     return {tid: ("Trade Pulsar" if kind == "platform" else name) for tid, name, kind in rows}
 
 
@@ -151,7 +150,7 @@ async def _publisher_names(s: AsyncSession, sigs: list[m.Signal]) -> dict[uuid.U
 
 @router.post("/signals", status_code=201)
 async def create_draft(body: SignalDraftIn, request: Request, p: Principal = Depends(require_publisher_side),
-                       s: AsyncSession = Depends(pub_db)):
+                       s: AsyncSession = pub_db):
     tid = _tenant_for(p)
     await svc.ensure_can_publish(s, p, tid)
     entry_high = body.entry_high or body.entry_low
@@ -185,7 +184,7 @@ async def _get_own(s: AsyncSession, p: Principal, signal_id: uuid.UUID) -> m.Sig
 
 @router.put("/signals/{signal_id}")
 async def update_draft(signal_id: uuid.UUID, body: SignalDraftIn, p: Principal = Depends(require_publisher_side),
-                       s: AsyncSession = Depends(pub_db)):
+                       s: AsyncSession = pub_db):
     sig = await _get_own(s, p, signal_id)
     if sig.status != "DRAFT":
         raise api_error(409, "NOT_DRAFT", "Published signals change through Modify, which keeps their history.")
@@ -203,7 +202,7 @@ async def update_draft(signal_id: uuid.UUID, body: SignalDraftIn, p: Principal =
 
 
 @router.delete("/signals/{signal_id}")
-async def delete_draft(signal_id: uuid.UUID, p: Principal = Depends(require_publisher_side), s: AsyncSession = Depends(pub_db)):
+async def delete_draft(signal_id: uuid.UUID, p: Principal = Depends(require_publisher_side), s: AsyncSession = pub_db):
     sig = await _get_own(s, p, signal_id)
     if sig.status != "DRAFT":
         raise api_error(409, "NOT_DRAFT", "Published signals cannot be deleted. Cancel or close them instead.")
@@ -213,7 +212,7 @@ async def delete_draft(signal_id: uuid.UUID, p: Principal = Depends(require_publ
 
 
 @router.post("/signals/audience-preview")
-async def audience_preview(body: AudienceIn, p: Principal = Depends(require_publisher_side), s: AsyncSession = Depends(pub_db)):
+async def audience_preview(body: AudienceIn, p: Principal = Depends(require_publisher_side), s: AsyncSession = pub_db):
     tid = _tenant_for(p)
     recips = await svc.resolve_recipients(s, tid, body.to_svc(), platform=p.is_admin)
     sample_ids = [u for u, _ in recips[:8]]
@@ -236,7 +235,7 @@ async def audience_preview(body: AudienceIn, p: Principal = Depends(require_publ
 @router.post("/signals/{signal_id}/publish")
 async def publish(signal_id: uuid.UUID, body: PublishIn, request: Request,
                   idempotency_key: str | None = Header(default=None, max_length=100),
-                  p: Principal = Depends(require_publisher_side), s: AsyncSession = Depends(pub_db)):
+                  p: Principal = Depends(require_publisher_side), s: AsyncSession = pub_db):
     if idempotency_key:
         prior = await s.get(m.IdempotencyKey, (idempotency_key, p.user_id))
         if prior is not None:
@@ -252,7 +251,7 @@ async def publish(signal_id: uuid.UUID, body: PublishIn, request: Request,
 
 @router.post("/signals/{signal_id}/modify")
 async def modify(signal_id: uuid.UUID, body: ModifyIn, request: Request, p: Principal = Depends(require_publisher_side),
-                 s: AsyncSession = Depends(pub_db)):
+                 s: AsyncSession = pub_db):
     changes = body.model_dump(exclude={"reason"}, exclude_unset=True)
     sig = await svc.modify(s, p, signal_id, changes, body.reason, client_ip(request))
     await s.commit()
@@ -261,7 +260,7 @@ async def modify(signal_id: uuid.UUID, body: ModifyIn, request: Request, p: Prin
 
 @router.post("/signals/{signal_id}/cancel")
 async def cancel(signal_id: uuid.UUID, body: CancelIn, request: Request, p: Principal = Depends(require_publisher_side),
-                 s: AsyncSession = Depends(pub_db)):
+                 s: AsyncSession = pub_db):
     sig = await svc.cancel(s, p, signal_id, body.reason, client_ip(request))
     await s.commit()
     return signal_dto(sig)
@@ -269,7 +268,7 @@ async def cancel(signal_id: uuid.UUID, body: CancelIn, request: Request, p: Prin
 
 @router.post("/signals/{signal_id}/outcome")
 async def outcome(signal_id: uuid.UUID, body: OutcomeIn, request: Request, p: Principal = Depends(require_publisher_side),
-                  s: AsyncSession = Depends(pub_db)):
+                  s: AsyncSession = pub_db):
     sig = await svc.record_outcome(s, p, signal_id, body.kind, body.target_index, body.price, body.note, body.close,
                                    client_ip(request))
     await s.commit()
@@ -278,7 +277,7 @@ async def outcome(signal_id: uuid.UUID, body: OutcomeIn, request: Request, p: Pr
 
 @router.get("/signals")
 async def list_published(status: str = "all", q: str | None = None, before: datetime | None = None, limit: int = 30,
-                         p: Principal = Depends(require_publisher_side), s: AsyncSession = Depends(pub_db)):
+                         p: Principal = Depends(require_publisher_side), s: AsyncSession = pub_db):
     tid = _tenant_for(p)
     stmt = select(m.Signal).where(m.Signal.tenant_id == tid)
     if status == "live":
@@ -308,7 +307,7 @@ async def list_published(status: str = "all", q: str | None = None, before: date
 
 
 @router.get("/signals/{signal_id}")
-async def publisher_detail(signal_id: uuid.UUID, p: Principal = Depends(require_publisher_side), s: AsyncSession = Depends(pub_db)):
+async def publisher_detail(signal_id: uuid.UUID, p: Principal = Depends(require_publisher_side), s: AsyncSession = pub_db):
     sig = await _get_own(s, p, signal_id)
     return await _detail(s, sig, include_report=True)
 
@@ -346,7 +345,7 @@ async def _detail(s: AsyncSession, sig: m.Signal, include_report: bool) -> dict:
 
 @router.get("/signals/{signal_id}/recipients")
 async def recipients_report(signal_id: uuid.UUID, filter: str = "all", limit: int = 100, offset: int = 0,
-                            p: Principal = Depends(require_publisher_side), s: AsyncSession = Depends(pub_db)):
+                            p: Principal = Depends(require_publisher_side), s: AsyncSession = pub_db):
     sig = await _get_own(s, p, signal_id)
     SR = m.SignalRecipient
     stmt = select(SR, m.User.full_name, m.User.email).join(m.User, m.User.id == SR.user_id).where(SR.signal_id == sig.id)
@@ -365,7 +364,7 @@ async def recipients_report(signal_id: uuid.UUID, filter: str = "all", limit: in
 
 @router.get("/feed/signals")
 async def feed(scope: str = "live", before: datetime | None = None, limit: int = 20,
-               p: Principal = Depends(require_client), s: AsyncSession = Depends(client_db)):
+               p: Principal = Depends(require_client), s: AsyncSession = client_db):
     SR = m.SignalRecipient
     stmt = select(m.Signal, SR).join(SR, SR.signal_id == m.Signal.id).where(SR.user_id == p.user_id)
     if scope == "live":
@@ -402,7 +401,7 @@ async def _client_recipient(s: AsyncSession, p: Principal, signal_id: uuid.UUID)
 
 
 @router.get("/feed/signals/{signal_id}")
-async def feed_detail(signal_id: uuid.UUID, p: Principal = Depends(require_client), s: AsyncSession = Depends(client_db)):
+async def feed_detail(signal_id: uuid.UUID, p: Principal = Depends(require_client), s: AsyncSession = client_db):
     sig, r = await _client_recipient(s, p, signal_id)
     now = m.utcnow()
     r.delivered_at = r.delivered_at or now
@@ -422,7 +421,7 @@ class DeliveredIn(BaseModel):
 
 
 @router.post("/feed/delivered")
-async def mark_delivered(body: DeliveredIn, p: Principal = Depends(require_client), s: AsyncSession = Depends(client_db)):
+async def mark_delivered(body: DeliveredIn, p: Principal = Depends(require_client), s: AsyncSession = client_db):
     SR = m.SignalRecipient
     await s.execute(update(SR).where(SR.user_id == p.user_id, SR.signal_id.in_(body.signal_ids), SR.delivered_at.is_(None))
                     .values(delivered_at=m.utcnow()))
@@ -436,7 +435,7 @@ class AckIn(BaseModel):
 
 @router.post("/feed/signals/{signal_id}/acknowledge")
 async def acknowledge(signal_id: uuid.UUID, body: AckIn, request: Request, p: Principal = Depends(require_client),
-                      s: AsyncSession = Depends(client_db)):
+                      s: AsyncSession = client_db):
     sig, r = await _client_recipient(s, p, signal_id)
     if body.version != sig.current_version:
         raise api_error(409, "STALE_VERSION", "This signal changed. Review the latest version before acknowledging.")

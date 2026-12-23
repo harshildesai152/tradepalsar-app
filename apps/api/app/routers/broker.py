@@ -31,7 +31,7 @@ def _today_start():
 
 
 @router.get("/dashboard")
-async def dashboard(p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+async def dashboard(p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     TM = m.TenantMember
     tid = p.tenant_id
     counts = dict((await s.execute(
@@ -89,7 +89,7 @@ def _client_dto(u: m.User, tm: m.TenantMember, groups: list[dict] | None = None)
 @router.get("/clients")
 async def list_clients(q: str | None = None, status: str | None = None, group_id: uuid.UUID | None = None,
                        limit: int = 50, offset: int = 0,
-                       p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+                       p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     TM, U = m.TenantMember, m.User
     stmt = select(U, TM).join(TM, TM.user_id == U.id).where(TM.tenant_id == p.tenant_id, TM.role == "client")
     if status:
@@ -131,7 +131,7 @@ async def _get_client(s: AsyncSession, p: Principal, client_id: uuid.UUID) -> tu
 
 
 @router.get("/clients/{client_id}")
-async def client_detail(client_id: uuid.UUID, p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+async def client_detail(client_id: uuid.UUID, p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     u, tm = await _get_client(s, p, client_id)
     profile = await s.get(m.ClientProfile, u.id)
     groups = [{"id": str(g.id), "name": g.name} for g in (await s.execute(
@@ -164,7 +164,7 @@ class ClientUpdateIn(BaseModel):
 
 @router.patch("/clients/{client_id}")
 async def update_client(client_id: uuid.UUID, body: ClientUpdateIn, request: Request,
-                        p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+                        p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     u, tm = await _get_client(s, p, client_id)
     changes: dict = {}
     if body.status and body.status != tm.status:
@@ -221,7 +221,7 @@ class InviteIn(BaseModel):
 
 @router.post("/invitations", status_code=201)
 async def create_invitation(body: InviteIn, request: Request,
-                            p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+                            p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     if body.role == "staff" and p.member_role != "owner":
         raise api_error(403, "FORBIDDEN", "Only the workspace owner can invite team members.")
     email = body.email.lower()
@@ -263,7 +263,7 @@ async def create_invitation(body: InviteIn, request: Request,
 
 
 @router.get("/invitations")
-async def list_invitations(p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+async def list_invitations(p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     rows = (await s.execute(select(m.Invitation).where(m.Invitation.tenant_id == p.tenant_id)
                             .order_by(m.Invitation.created_at.desc()).limit(200))).scalars().all()
     now = m.utcnow()
@@ -274,7 +274,7 @@ async def list_invitations(p: Principal = Depends(require_broker), s: AsyncSessi
 
 @router.post("/invitations/{inv_id}/revoke")
 async def revoke_invitation(inv_id: uuid.UUID, request: Request,
-                            p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+                            p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     inv = await s.get(m.Invitation, inv_id)
     if inv is None or inv.tenant_id != p.tenant_id:
         raise api_error(404, "NOT_FOUND", "Invitation not found.")
@@ -298,7 +298,7 @@ class GroupIn(BaseModel):
 
 
 @router.get("/groups")
-async def list_groups(p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+async def list_groups(p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     counts = dict((await s.execute(select(m.GroupMember.group_id, func.count()).where(
         m.GroupMember.tenant_id == p.tenant_id).group_by(m.GroupMember.group_id))).all())
     rows = (await s.execute(select(m.ClientGroup).where(m.ClientGroup.tenant_id == p.tenant_id,
@@ -314,7 +314,7 @@ async def list_groups(p: Principal = Depends(require_broker), s: AsyncSession = 
 
 @router.post("/groups", status_code=201)
 async def create_group(body: GroupIn, request: Request, p: Principal = Depends(require_broker),
-                       s: AsyncSession = Depends(broker_db)):
+                       s: AsyncSession = broker_db):
     exists = (await s.execute(select(m.ClientGroup.id).where(m.ClientGroup.tenant_id == p.tenant_id,
                                                              func.lower(m.ClientGroup.name) == body.name.strip().lower()))).first()
     if exists:
@@ -342,7 +342,7 @@ async def _get_group(s, p, group_id) -> m.ClientGroup:
 
 @router.patch("/groups/{group_id}")
 async def update_group(group_id: uuid.UUID, body: GroupIn, request: Request, p: Principal = Depends(require_broker),
-                       s: AsyncSession = Depends(broker_db)):
+                       s: AsyncSession = broker_db):
     g = await _get_group(s, p, group_id)
     if body.category and body.category != g.category:
         raise api_error(409, "CATEGORY_FIXED", "The channel type cannot change after it is created.")
@@ -358,7 +358,7 @@ async def update_group(group_id: uuid.UUID, body: GroupIn, request: Request, p: 
 
 @router.delete("/groups/{group_id}")
 async def archive_group(group_id: uuid.UUID, request: Request, p: Principal = Depends(require_broker),
-                        s: AsyncSession = Depends(broker_db)):
+                        s: AsyncSession = broker_db):
     g = await _get_group(s, p, group_id)
     g.archived_at = m.utcnow()
     g.name = f"{g.name} (archived {g.archived_at:%Y-%m-%d %H%M%S})"[:80]
@@ -369,7 +369,7 @@ async def archive_group(group_id: uuid.UUID, request: Request, p: Principal = De
 
 @router.post("/groups/{group_id}/archive")
 async def set_group_archived(group_id: uuid.UUID, request: Request, archived: bool = True,
-                             p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+                             p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     """Archive or restore a channel. History and members are kept."""
     g = await s.get(m.ClientGroup, group_id)
     if g is None or g.tenant_id != p.tenant_id:
@@ -388,7 +388,7 @@ async def set_group_archived(group_id: uuid.UUID, request: Request, archived: bo
 
 @router.post("/groups/{group_id}/default")
 async def set_group_default(group_id: uuid.UUID, on: bool = True, p: Principal = Depends(require_broker),
-                            s: AsyncSession = Depends(broker_db)):
+                            s: AsyncSession = broker_db):
     """Whether this channel is already selected when the AP starts a new trade. A choice of the workspace, not an access right."""
     g = await _get_group(s, p, group_id)
     if g.category not in TRADE_CATEGORIES:
@@ -404,7 +404,7 @@ class GroupMembersIn(BaseModel):
 
 
 @router.get("/groups/{group_id}/members")
-async def group_members(group_id: uuid.UUID, p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+async def group_members(group_id: uuid.UUID, p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     g = await _get_group(s, p, group_id)
     rows = (await s.execute(select(m.User, m.TenantMember).join(m.GroupMember, m.GroupMember.user_id == m.User.id)
                             .join(m.TenantMember, m.TenantMember.user_id == m.User.id)
@@ -414,7 +414,7 @@ async def group_members(group_id: uuid.UUID, p: Principal = Depends(require_brok
 
 @router.post("/groups/{group_id}/members")
 async def change_group_members(group_id: uuid.UUID, body: GroupMembersIn, request: Request,
-                               p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+                               p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     g = await _get_group(s, p, group_id)
     ids = set(body.add) | set(body.remove)
     if ids:
@@ -441,7 +441,7 @@ async def change_group_members(group_id: uuid.UUID, body: GroupMembersIn, reques
 
 
 @router.get("/team")
-async def team(p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+async def team(p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     rows = (await s.execute(select(m.User, m.TenantMember).join(m.TenantMember, m.TenantMember.user_id == m.User.id)
                             .where(m.TenantMember.tenant_id == p.tenant_id, m.TenantMember.role.in_(("owner", "staff")))
                             .order_by(m.TenantMember.created_at))).all()
@@ -456,7 +456,7 @@ class StaffUpdateIn(BaseModel):
 
 @router.patch("/team/{user_id}")
 async def update_staff(user_id: uuid.UUID, body: StaffUpdateIn, request: Request,
-                       p: Principal = Depends(require_broker_owner), s: AsyncSession = Depends(broker_db)):
+                       p: Principal = Depends(require_broker_owner), s: AsyncSession = broker_db):
     tm = (await s.execute(select(m.TenantMember).where(m.TenantMember.user_id == user_id,
                                                        m.TenantMember.tenant_id == p.tenant_id,
                                                        m.TenantMember.role == "staff"))).scalar_one_or_none()
@@ -473,7 +473,7 @@ async def update_staff(user_id: uuid.UUID, body: StaffUpdateIn, request: Request
 
 
 @router.get("/settings")
-async def get_settings_(p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
+async def get_settings_(p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     t = await s.get(m.Tenant, p.tenant_id)
     auths = (await s.execute(select(m.PublisherAuthorization).where(m.PublisherAuthorization.tenant_id == t.id)
                              .order_by(m.PublisherAuthorization.created_at.desc()))).scalars().all()
@@ -499,7 +499,7 @@ class SettingsIn(BaseModel):
 
 @router.patch("/settings")
 async def update_settings(body: SettingsIn, request: Request, p: Principal = Depends(require_broker_owner),
-                          s: AsyncSession = Depends(broker_db)):
+                          s: AsyncSession = broker_db):
     t = await s.get(m.Tenant, p.tenant_id)
     for k, v in body.model_dump(exclude_none=True).items():
         setattr(t, k, v)
@@ -518,7 +518,7 @@ class AuthorizationIn(BaseModel):
 
 @router.post("/authorizations", status_code=201)
 async def submit_authorization(body: AuthorizationIn, request: Request, p: Principal = Depends(require_broker_owner),
-                               s: AsyncSession = Depends(broker_db)):
+                               s: AsyncSession = broker_db):
     from datetime import date
     a = m.PublisherAuthorization(tenant_id=p.tenant_id, registration_type=body.registration_type,
                                  registration_number=body.registration_number.strip(), holder_name=body.holder_name,

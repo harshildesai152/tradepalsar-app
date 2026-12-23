@@ -55,3 +55,8 @@ app does not share code paths with them.
 
 The app lives in the new private repo `harshildesai152/tradepalsar-app` with its own API service
 and its own PostgreSQL database. The live site, its Render service and its Neon database are untouched.
+
+**Changed on 23 Dec 2026, at the owner's request:** the app uses the existing Neon database, in a schema of
+its own (`tradepulsar_app`), through a role that cannot reach TradePulse's tables. See `docs/DEPLOYMENT.md`.
+It stays a separate service: on 20 to 23 Dec the existing one restarted 40 times, mostly because it ran out
+of time or memory, so a second application inside it would take both down.

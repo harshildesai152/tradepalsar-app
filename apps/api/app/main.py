@@ -4,17 +4,17 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 
 from app.config import get_settings
-from app.db import get_engine, reset_engine
+from app.db import UnsafeDatabase, check_database, database_is_away, reset_engine
 from app.routers import admin, auth, broker, chat, desk, notifications, signals, verification, ws
-from app.services.outbox import worker_loop
+from app.services import outbox
 
 logger = logging.getLogger("tradepulsar")
 
@@ -41,12 +41,21 @@ def plain_error(e: dict) -> str:
 async def lifespan(app: FastAPI):
     settings = get_settings()
     settings.validate_for_production()
+    try:
+        await check_database()
+    except UnsafeDatabase as exc:
+        if settings.is_production:
+            raise
+        logger.warning("%s", exc)
+    except Exception as exc:  # noqa: BLE001 - away for a moment: start anyway, requests answer 503 until it is back
+        logger.error("the database does not answer: %s", type(exc).__name__)
     stop = asyncio.Event()
     task = None
     if settings.run_background_workers:
-        task = asyncio.create_task(worker_loop(stop))
+        task = asyncio.create_task(outbox.worker_loop(stop))
     yield
     stop.set()
+    outbox.wake()
     if task:
         await asyncio.wait([task], timeout=5)
     await reset_engine()
@@ -86,18 +95,33 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):
+        if database_is_away(exc):
+            logger.error("database away on %s %s: %s", request.method, request.url.path, type(exc).__name__)
+            return JSONResponse(status_code=503, headers={"Retry-After": "30"}, content={"detail": {
+                "code": "TRY_LATER", "message": "We can't reach the data right now. Please try again in a minute."}})
         logger.exception("unhandled error on %s %s", request.method, request.url.path)
         return JSONResponse(status_code=500, content={"detail": {"code": "SERVER_ERROR",
                                                                   "message": "Something went wrong on our side. Please try again."}})
 
     @app.get("/api/health")
     async def health():
+        """Is the server alive? The host asks this every few seconds, so it must not wake the database."""
+        return {"ok": True}
+
+    ready_until = 0.0
+
+    @app.get("/api/ready")
+    async def ready():
+        """Can it work: does the database answer, and does it keep workspaces apart?"""
+        nonlocal ready_until
         try:
-            async with get_engine().connect() as c:
-                await c.execute(text("SELECT 1"))
+            if time.monotonic() > ready_until:
+                await check_database()
+                ready_until = time.monotonic() + 30
             return {"ok": True, "database": "up"}
-        except Exception:
-            return JSONResponse(status_code=503, content={"ok": False, "database": "down"})
+        except Exception as exc:  # noqa: BLE001
+            logger.error("not ready: %s", exc if isinstance(exc, UnsafeDatabase) else type(exc).__name__)
+            return JSONResponse(status_code=503, content={"ok": False, "database": "unsafe" if isinstance(exc, UnsafeDatabase) else "down"})
 
     for r in (auth.router, broker.router, signals.router, chat.router, notifications.router, admin.router, verification.router, desk.router, ws.router):
         app.include_router(r)

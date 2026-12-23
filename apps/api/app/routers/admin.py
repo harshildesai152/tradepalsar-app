@@ -21,7 +21,7 @@ admin_db = db_for(require_admin)
 
 
 @router.get("/overview")
-async def overview(p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+async def overview(p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     T, TM = m.Tenant, m.TenantMember
     tenants = dict((await s.execute(select(T.status, func.count()).where(T.kind == "broker").group_by(T.status))).all())
     members = dict((await s.execute(select(TM.role, func.count()).where(TM.status == "active").group_by(TM.role))).all())
@@ -57,7 +57,7 @@ async def _failure_counts(s: AsyncSession) -> dict:
 
 @router.get("/tenants")
 async def tenants(status: str | None = None, q: str | None = None, p: Principal = Depends(require_admin),
-                  s: AsyncSession = Depends(admin_db)):
+                  s: AsyncSession = admin_db):
     T, TM = m.Tenant, m.TenantMember
     stmt = select(T).where(T.kind == "broker")
     if status:
@@ -75,7 +75,7 @@ async def tenants(status: str | None = None, q: str | None = None, p: Principal 
 
 
 @router.get("/tenants/{tenant_id}")
-async def tenant_detail(tenant_id: uuid.UUID, p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+async def tenant_detail(tenant_id: uuid.UUID, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     t = await s.get(m.Tenant, tenant_id)
     if t is None or t.kind != "broker":
         raise api_error(404, "NOT_FOUND", "Sub-broker not found.")
@@ -119,7 +119,7 @@ async def _owner_id(s: AsyncSession, tenant_id: uuid.UUID) -> uuid.UUID | None:
 
 @router.patch("/tenants/{tenant_id}")
 async def update_tenant(tenant_id: uuid.UUID, body: TenantUpdateIn, request: Request, p: Principal = Depends(require_admin),
-                        s: AsyncSession = Depends(admin_db)):
+                        s: AsyncSession = admin_db):
     t = await s.get(m.Tenant, tenant_id)
     if t is None or t.kind != "broker":
         raise api_error(404, "NOT_FOUND", "Sub-broker not found.")
@@ -163,7 +163,7 @@ class PlanIn(BaseModel):
 
 @router.put("/tenants/{tenant_id}/subscription")
 async def set_plan(tenant_id: uuid.UUID, body: PlanIn, request: Request, p: Principal = Depends(require_admin),
-                   s: AsyncSession = Depends(admin_db)):
+                   s: AsyncSession = admin_db):
     t = await s.get(m.Tenant, tenant_id)
     if t is None or t.kind != "broker":
         raise api_error(404, "NOT_FOUND", "Sub-broker not found.")
@@ -183,7 +183,7 @@ class AuthReviewIn(BaseModel):
 
 @router.post("/authorizations/{auth_id}/review")
 async def review_authorization(auth_id: uuid.UUID, body: AuthReviewIn, request: Request, p: Principal = Depends(require_admin),
-                               s: AsyncSession = Depends(admin_db)):
+                               s: AsyncSession = admin_db):
     a = await s.get(m.PublisherAuthorization, auth_id)
     if a is None:
         raise api_error(404, "NOT_FOUND", "Registration record not found.")
@@ -204,7 +204,7 @@ class MemberPermIn(BaseModel):
 
 @router.patch("/tenants/{tenant_id}/members/{user_id}")
 async def set_member_permission(tenant_id: uuid.UUID, user_id: uuid.UUID, body: MemberPermIn, request: Request,
-                                p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+                                p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     tm = (await s.execute(select(m.TenantMember).where(m.TenantMember.tenant_id == tenant_id, m.TenantMember.user_id == user_id,
                                                        m.TenantMember.role == "staff"))).scalar_one_or_none()
     if tm is None:
@@ -221,7 +221,7 @@ async def set_member_permission(tenant_id: uuid.UUID, user_id: uuid.UUID, body: 
 
 @router.get("/users")
 async def users(q: str | None = None, role: str | None = None, limit: int = 100, offset: int = 0,
-                p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+                p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     U, TM, T = m.User, m.TenantMember, m.Tenant
     stmt = select(U, TM.role, TM.status, T.name).outerjoin(TM, TM.user_id == U.id).outerjoin(T, T.id == TM.tenant_id)
     if q:
@@ -245,7 +245,7 @@ class UserStatusIn(BaseModel):
 
 @router.patch("/users/{user_id}")
 async def set_user_status(user_id: uuid.UUID, body: UserStatusIn, request: Request, p: Principal = Depends(require_admin),
-                          s: AsyncSession = Depends(admin_db)):
+                          s: AsyncSession = admin_db):
     if user_id == p.user_id:
         raise api_error(422, "SELF", "You cannot change your own account status.")
     u = await s.get(m.User, user_id)
@@ -266,7 +266,7 @@ async def set_user_status(user_id: uuid.UUID, body: UserStatusIn, request: Reque
 
 @router.get("/audit-logs")
 async def audit_logs(action: str | None = None, tenant_id: uuid.UUID | None = None, before: str | None = None, limit: int = 100,
-                     p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+                     p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     stmt = select(m.AuditLog)
     if action:
         stmt = stmt.where(m.AuditLog.action.ilike(f"{action}%"))
@@ -282,7 +282,7 @@ async def audit_logs(action: str | None = None, tenant_id: uuid.UUID | None = No
 
 
 @router.get("/compliance")
-async def compliance(p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+async def compliance(p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     pending = (await s.execute(select(m.PublisherAuthorization, m.Tenant.name).join(m.Tenant, m.Tenant.id == m.PublisherAuthorization.tenant_id)
                                .order_by(m.PublisherAuthorization.created_at.desc()).limit(200))).all()
     consents = dict((await s.execute(select(m.Consent.kind, func.count()).group_by(m.Consent.kind))).all())
@@ -303,7 +303,7 @@ async def compliance(p: Principal = Depends(require_admin), s: AsyncSession = De
 
 
 @router.get("/failures")
-async def failures(p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+async def failures(p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     events = (await s.execute(select(m.OutboxEvent).where(m.OutboxEvent.status.in_(("dead", "pending")),
                                                           or_(m.OutboxEvent.status == "dead", m.OutboxEvent.attempts > 0))
                               .order_by(m.OutboxEvent.created_at.desc()).limit(100))).scalars().all()
@@ -319,7 +319,7 @@ async def failures(p: Principal = Depends(require_admin), s: AsyncSession = Depe
 
 
 @router.post("/failures/events/{event_id}/retry")
-async def retry_event(event_id: uuid.UUID, request: Request, p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+async def retry_event(event_id: uuid.UUID, request: Request, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     e = await s.get(m.OutboxEvent, event_id)
     if e is None or e.status != "dead":
         raise api_error(404, "NOT_FOUND", "No failed event with this id.")
@@ -330,7 +330,7 @@ async def retry_event(event_id: uuid.UUID, request: Request, p: Principal = Depe
 
 
 @router.get("/health")
-async def system_health(p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+async def system_health(p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     import time
 
     t0 = time.perf_counter()
@@ -348,7 +348,7 @@ async def system_health(p: Principal = Depends(require_admin), s: AsyncSession =
 
 
 @router.post("/tenants/{tenant_id}/conversation")
-async def admin_conversation(tenant_id: uuid.UUID, p: Principal = Depends(require_admin), s: AsyncSession = Depends(admin_db)):
+async def admin_conversation(tenant_id: uuid.UUID, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     t = await s.get(m.Tenant, tenant_id)
     if t is None or t.kind != "broker":
         raise api_error(404, "NOT_FOUND", "Sub-broker not found.")

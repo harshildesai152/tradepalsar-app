@@ -1,5 +1,9 @@
 """Background processing: transactional outbox, push sender, signal expiry.
 
+Nothing here polls. The worker sleeps until a transaction that queued an event commits, or until
+the next thing with a time is due (a retry, a trade that expires). A hosted database goes to sleep
+when it is left alone; a query every second would keep it awake, and paid for, day and night.
+
 The worker claims due outbox rows with FOR UPDATE SKIP LOCKED, so several
 workers (or API instances) can run without double-processing. A failed event
 is retried with backoff and moved to 'dead' after MAX_ATTEMPTS; dead events
@@ -8,16 +12,18 @@ are visible in the admin console.
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
+import time
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import event, func, select, update
+from sqlalchemy.orm import Session
 
 from app import models as m
 from app.config import get_settings
 from app.db import RLSContext, session_for
-from app.services import notify, signals as signal_svc
+from app.services import notify, signals as signal_svc, storage
 from app.services.chat import broker_side_ids, member_ids
 from app.services.realtime import manager
 
@@ -234,19 +240,71 @@ async def expire_once() -> int:
         return await signal_svc.expire_due(s)
 
 
+async def next_due() -> dict[str, datetime | None]:
+    """When the next event, push message and expiry are due (None = nothing waiting)."""
+    first = lambda col, *where: select(func.min(col)).where(*where).scalar_subquery()  # noqa: E731
+    async with session_for(RLSContext.system()) as s:
+        ev, push, expiry = (await s.execute(select(
+            first(m.OutboxEvent.available_at, m.OutboxEvent.status == "pending"),
+            first(m.NotificationDelivery.next_attempt_at, m.NotificationDelivery.status.in_(("pending", "failed"))),
+            first(m.Signal.valid_until, m.Signal.status.in_(m.LIVE_SIGNAL_STATUSES)),
+        ))).one()
+    return {"events": ev, "push": push if get_settings().push_enabled else None, "expiry": expiry}
+
+
+async def work() -> float | None:
+    """Do everything that is due. Returns the seconds until the next thing is, or None if nothing is planned."""
+    jobs = {"events": process_outbox_once, "push": process_push_once, "expiry": expire_once}
+    while True:
+        due, now = await next_due(), m.utcnow()
+        ready = [k for k, at in due.items() if at and at <= now]
+        if not ready:
+            times = [at for at in due.values() if at]
+            return (min(times) - now).total_seconds() + 0.05 if times else None
+        done = 0
+        for k in ready:
+            done += await jobs[k]()
+        if not done:  # held by another worker, or it failed and was put back for later
+            return 2.0
+
+
+_wake: asyncio.Event | None = None
+
+
+def wake() -> None:
+    """Tell the worker to look now."""
+    if _wake is not None:
+        _wake.set()
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _wake_after_commit(session: Session, transaction) -> None:
+    if transaction.parent is None and session.info.pop("queued", False):  # see common.enqueue
+        wake()
+
+
 async def worker_loop(stop: asyncio.Event) -> None:
-    interval = get_settings().outbox_poll_seconds
-    tick = 0
+    """Runs for the life of the process. To end it: set `stop`, then call wake()."""
+    global _wake
+    _wake = asyncio.Event()
+    # The server that this one replaces may leave work behind while it shuts down: look twice more.
+    look_again = [180.0, 60.0]
+    failures, cleaned = 0, None
     while not stop.is_set():
+        _wake.clear()
         try:
-            await process_outbox_once()
-            await process_push_once()
-            if tick % 30 == 0:
-                await expire_once()
-        except Exception:  # keep the loop alive; errors are logged per event
-            logger.exception("worker loop iteration failed")
-        tick += 1
+            pause = await work()
+            if cleaned is None or time.monotonic() - cleaned > 86400:  # only when awake anyway
+                await storage.clean_up()
+                cleaned = time.monotonic()
+            failures = 0
+            if look_again:
+                pause = min(pause or 3600.0, look_again.pop())
+        except Exception as exc:  # noqa: BLE001 - keep going; errors of single events are recorded with them
+            failures += 1
+            pause = min(5.0 * 2 ** (failures - 1), 300.0)
+            logger.error("background work failed (%s), next try in %.0f s", type(exc).__name__, pause, exc_info=failures == 1)
         try:
-            await asyncio.wait_for(stop.wait(), timeout=interval)
+            await asyncio.wait_for(_wake.wait(), timeout=pause)
         except asyncio.TimeoutError:
             pass

@@ -18,7 +18,7 @@ services:
         value: production
       - key: PYTHON_VERSION
         value: 3.13.1
-      - key: DATABASE_URL     # new Neon database/branch for this app, never the existing production DB
+      - key: DATABASE_URL     # the database TradePulse uses; this app stays in its own schema (docs/DEPLOYMENT.md)
         sync: false
       - key: PUBLIC_APP_URL   # the new Vercel URL
         sync: false

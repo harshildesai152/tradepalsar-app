@@ -1,10 +1,15 @@
 """Test harness: a real PostgreSQL database (RLS needs it), migrated with Alembic.
 
-Set TEST_DATABASE_URL to a disposable database owned by a NON-superuser role
-(superusers bypass row-level security, which would hide isolation bugs).
+Set TEST_DATABASE_URL to a disposable database. Its owner should look like the default role of a
+hosted database (Neon): no superuser, but CREATEROLE and BYPASSRLS. The tests then show that
+workspaces stay apart although the login role itself could skip row-level security.
+
+The database also gets tables of "another application" in `public`, with the same names as ours,
+as in production. After the last test they must be exactly as they were.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -23,11 +28,13 @@ os.environ.update({
     "VAPID_PRIVATE_KEY": "test-private",
 })
 
+import asyncpg  # noqa: E402
 import httpx  # noqa: E402
 import pyotp  # noqa: E402
 import pytest  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
+from app.config import get_settings  # noqa: E402
 from app.db import RLSContext, get_engine, reset_engine, session_for  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -42,20 +49,56 @@ TABLES = [
 ]
 
 
+NEIGHBOUR = """
+DROP TABLE IF EXISTS public.chat_messages, public.signals, public.users, public.instruments, public.alembic_version CASCADE;
+CREATE TABLE public.users (id serial PRIMARY KEY, email varchar(255) UNIQUE NOT NULL, password_hash text, is_admin boolean DEFAULT false);
+CREATE TABLE public.signals (id serial PRIMARY KEY, symbol varchar(32) NOT NULL, side varchar(4), created_at timestamptz DEFAULT now());
+CREATE TABLE public.chat_messages (id serial PRIMARY KEY, room_id integer, user_id integer REFERENCES public.users(id), body text);
+CREATE TABLE public.instruments (token varchar(16) PRIMARY KEY, symbol varchar(64));
+INSERT INTO public.users (email, password_hash) VALUES ('old@example.com', 'x'), ('ap@example.com', 'y');
+INSERT INTO public.signals (symbol, side) VALUES ('NIFTY', 'BUY');
+INSERT INTO public.chat_messages (room_id, user_id, body) VALUES (1, 1, 'hello');
+INSERT INTO public.instruments VALUES ('26000', 'NIFTY');
+"""
+FINGERPRINT = """
+SELECT string_agg(line, E'\n' ORDER BY line) FROM (
+  SELECT 'column ' || table_name || '.' || column_name || ' ' || data_type AS line FROM information_schema.columns WHERE table_schema = 'public'
+  UNION ALL SELECT 'user ' || u::text FROM public.users u UNION ALL SELECT 'signal ' || x::text FROM public.signals x
+  UNION ALL SELECT 'chat ' || c::text FROM public.chat_messages c UNION ALL SELECT 'instrument ' || i::text FROM public.instruments i
+  UNION ALL SELECT 'routine ' || p.proname FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+  UNION ALL SELECT 'rights ' || c.relname || ' ' || coalesce(c.relacl::text, '') || c.relrowsecurity FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+) t
+"""
+
+
+def as_owner(sql: str, fetch: bool = False):
+    async def go():
+        c = await asyncpg.connect(TEST_DB.replace("+asyncpg", ""))
+        try:
+            return await c.fetchval(sql) if fetch else await c.execute(sql)
+        finally:
+            await c.close()
+    return asyncio.run(go())
+
+
 @pytest.fixture(scope="session", autouse=True)
 def migrated_db():
     env = {**os.environ, "DATABASE_URL": TEST_DB}
-    subprocess.run([sys.executable, "-m", "alembic", "downgrade", "base"], cwd=API_DIR, env=env, check=True,
-                   capture_output=True)
-    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=API_DIR, env=env, check=True,
-                   capture_output=True)
+    as_owner(NEIGHBOUR)
+    before = as_owner(FINGERPRINT, fetch=True)
+    # Up, down to nothing, and up again: every migration works in both directions.
+    for step in (("upgrade", "head"), ("downgrade", "base"), ("upgrade", "head")):
+        done = subprocess.run([sys.executable, "-m", "alembic", *step], cwd=API_DIR, env=env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr[-3000:]
     yield
+    assert as_owner(FINGERPRINT, fetch=True) == before, "the other application's tables were changed"
 
 
 @pytest.fixture(autouse=True)
 async def clean_db():
     # Triggers make some tables append-only; TRUNCATE is not row-level, so it is allowed.
     async with get_engine().begin() as c:
+        await c.execute(text(f"SET LOCAL search_path TO {get_settings().db_schema}"))
         await c.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
         await c.execute(text("SELECT set_config('app.bypass','on',true)"))
         await c.execute(text("DELETE FROM tenants WHERE kind <> 'platform'"))
