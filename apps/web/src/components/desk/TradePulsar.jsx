@@ -1593,7 +1593,9 @@ const LEVEL_PRESETS = { EQ: [0.5, 1, 2], FUT: [0.5, 1, 2], OPT: [10, 20, 30] };
 function InstrumentPicker({ value, onChange, segment }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
+  const [at, setAt] = useState(0); // the row that the Up and Down keys are on
   const wrap = useRef(null);
+  const rows = useRef(null);
   const { manual } = useApp();
   const m = useContext(MarketContext);
   const term = q.trim().toUpperCase();
@@ -1604,16 +1606,32 @@ function InstrumentPicker({ value, onChange, segment }) {
     document.addEventListener("mousedown", off);
     return () => document.removeEventListener("mousedown", off);
   }, [open]);
+  useEffect(() => {
+    const row = rows.current?.children[at]?.getBoundingClientRect();
+    if (!row) return;
+    const box = rows.current.getBoundingClientRect();
+    if (row.bottom > box.bottom) rows.current.scrollTop += row.bottom - box.bottom + 3;
+    else if (row.top < box.top) rows.current.scrollTop -= box.top - row.top;
+  }, [at, open]);
   const pick = (u) => { onChange(u.symbol); setOpen(false); setQ(""); };
+  const onKey = (ev) => {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      setAt(Math.max(0, Math.min(list.length - 1, at + (ev.key === "ArrowDown" ? 1 : -1))));
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (list.length) pick(list[at] || list[0]);
+      else if (manual && /^[A-Z0-9&-]{2,30}$/.test(term)) pick({ symbol: term });
+    }
+  };
   return (
     <div className="tp-picker" ref={wrap} onKeyDown={(ev) => ev.key === "Escape" && setOpen(false)}>
-      <button type="button" className="cur" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(!open)}><Avatar text={value} /><b>{value}</b><small>{underlying(value).name}</small><Icon name="chevron" /></button>
+      <button type="button" className="cur" aria-haspopup="listbox" aria-expanded={open} onClick={() => { setOpen(!open); setAt(Math.max(0, list.findIndex((u) => u.symbol === value))); }}><Avatar text={value} /><b>{value}</b><small>{underlying(value).name}</small><Icon name="chevron" /></button>
       {open && (
         <div className="pop">
-          <input autoFocus value={q} placeholder="Symbol or company" aria-label="Search instrument" onChange={(ev) => setQ(ev.target.value)}
-            onKeyDown={(ev) => { if (ev.key === "Enter") { ev.preventDefault(); if (list[0]) pick(list[0]); else if (manual && /^[A-Z0-9&-]{2,30}$/.test(term)) pick({ symbol: term }); } }} />
-          <ul role="listbox">
-            {list.map((u) => <li key={u.symbol} role="option" aria-selected={u.symbol === value}><button type="button" onClick={() => pick(u)}><Avatar text={u.symbol} /><span><b>{u.symbol}</b><small>{u.name}</small></span><em>{m.quotes[spotKey(u)] ? num(m.quotes[spotKey(u)].ltp) : ""}</em></button></li>)}
+          <input autoFocus value={q} placeholder="Symbol or company" aria-label="Search instrument" onChange={(ev) => { setQ(ev.target.value); setAt(0); }} onKeyDown={onKey} />
+          <ul role="listbox" ref={rows}>
+            {list.map((u, i) => <li key={u.symbol} className={i === at ? "at" : ""} role="option" aria-selected={u.symbol === value}><button type="button" onClick={() => pick(u)}><Avatar text={u.symbol} /><span><b>{u.symbol}</b><small>{u.name}</small></span><em>{m.quotes[spotKey(u)] ? num(m.quotes[spotKey(u)].ltp) : ""}</em></button></li>)}
             {list.length === 0 && (manual && /^[A-Z0-9&-]{2,30}$/.test(term)
               ? <li><button type="button" onClick={() => pick({ symbol: term })}><Avatar text={term} /><span><b>Use {term}</b><small>Check the symbol and lot size</small></span></button></li>
               : <li className="none">No match</li>)}
@@ -1624,8 +1642,25 @@ function InstrumentPicker({ value, onChange, segment }) {
   );
 }
 
-const PriceInput = ({ value, onChange, tone, ...rest }) => (
+/** Up and Down keys change a number by one step, with Shift by ten. An empty box starts at `from`. */
+const stepKeys = ({ value, step, min = step, max = Infinity, from, write }) => (ev) => {
+  if (ev.key !== "ArrowUp" && ev.key !== "ArrowDown") return;
+  ev.preventDefault(); // otherwise the key only moves the cursor
+  if (!(Number(value) > 0)) { write(Math.max(min, Number(from) || 0)); return; }
+  const up = ev.key === "ArrowUp";
+  const at = Number(value) / step;
+  const near = Math.round(at);
+  const onStep = Math.abs(at - near) < 1e-6 ? near : up ? Math.floor(at) : Math.ceil(at); // 26013 goes to 26050, not 26063
+  write(Math.min(max, Math.max(min, (onStep + (up ? 1 : -1) * (ev.shiftKey ? 10 : 1)) * step)));
+};
+/** Whole numbers: lots, quantity, lot size */
+const CountInput = ({ value, onChange, ...rest }) => (
+  <input {...rest} inputMode="numeric" maxLength={6} value={value} onChange={(ev) => onChange(ev.target.value.replace(/\D/g, ""))}
+    onKeyDown={stepKeys({ value, step: 1, max: 999999, write: (n) => onChange(String(n)) })} />
+);
+const PriceInput = ({ value, onChange, tone, from, ...rest }) => (
   <span className={`tp-price ${tone || ""}`}><i>₹</i><input {...rest} type="number" step="0.05" min="0" inputMode="decimal" value={value} onWheel={(ev) => ev.currentTarget.blur()}
+    onKeyDown={stepKeys({ value, step: 0.05, from, write: (n) => onChange(n.toFixed(2)) })}
     onChange={(ev) => onChange(ev.target.value)} onBlur={() => { const neat = tick(value).toFixed(2); if (Number(value) > 0 && neat !== value) onChange(neat); }} /></span>
 );
 
@@ -1741,26 +1776,27 @@ function PublishTrade({ view, draft, go }) {
           <div className="tp-row">
             <Field label="Expiry"><select value={expiry || ""} onChange={(ev) => set({ expiry: ev.target.value })}>{expiries.map((x) => <option key={x} value={x}>{fmtExpiry(x)} ({daysTo(x) ? `${daysTo(x)}d` : "today"})</option>)}</select></Field>
             {f.segment === "OPT" && <Field label="Strike">{spot ? <select value={strike || ""} onChange={(ev) => set({ strike: Number(ev.target.value) })}>{strikes.map((k) => <option key={k} value={k}>{k}{k === atmStrike(u, spot) ? " (ATM)" : ""}</option>)}</select>
-              : <input inputMode="decimal" maxLength={9} value={f.strike ?? ""} placeholder="26000" onChange={(ev) => set({ strike: ev.target.value.replace(/[^\d.]/g, "") })} />}</Field>}
+              : <input inputMode="decimal" maxLength={9} value={f.strike ?? ""} placeholder="26000" onChange={(ev) => set({ strike: ev.target.value.replace(/[^\d.]/g, "") })}
+                onKeyDown={stepKeys({ value: f.strike, step: strikeStep(u, Number(f.strike) || u.prevClose || 100), from: u.prevClose && atmStrike(u, u.prevClose), write: (n) => set({ strike: String(+n.toFixed(2)) }) })} />}</Field>}
           </div>
         )}
         {f.segment === "OPT" && <Field label="Option type"><Segmented label="Option type" value={f.optionType} options={[["CE", "Call (CE)", "pos"], ["PE", "Put (PE)", "neg"]]} onChange={(optionType) => set({ optionType })} /></Field>}
-        {manual && f.segment !== "EQ" && <Field label="Lot size" hint="check with your broker"><input inputMode="numeric" maxLength={6} value={f.lotSize ?? u.lotSize} onChange={(ev) => set({ lotSize: ev.target.value.replace(/\D/g, "") })} /></Field>}
+        {manual && f.segment !== "EQ" && <Field label="Lot size" hint="check with your broker"><CountInput value={f.lotSize ?? u.lotSize ?? ""} onChange={(lotSize) => set({ lotSize })} /></Field>}
         {key && <div className="tp-quote"><div><b>{contractLabel(c)}</b><small>{tradingSymbol(c)}, {exchange}{f.segment !== "EQ" ? `, lot ${lotSize}` : ""}</small></div>{!manual && <LivePrice c={c} />}</div>}
       </Card>
 
       <Card title="2. Order and levels">
         <div className="tp-row">
           <Field label="Side"><Segmented label="Side" value={f.side} options={[["BUY", "Buy", "buy"], ["SELL", "Sell", "sell"]]} onChange={(side) => { set({ side }); applyPreset(preset ?? 1, undefined, side); }} /></Field>
-          <Field label={f.segment === "EQ" ? "Quantity" : "Lots"} hint={f.segment === "EQ" ? "" : `${num(qty, 0)} qty`}><input inputMode="numeric" maxLength={6} value={f.lots} onChange={(ev) => set({ lots: ev.target.value.replace(/\D/g, "") })} /></Field>
+          <Field label={f.segment === "EQ" ? "Quantity" : "Lots"} hint={f.segment === "EQ" ? "" : `${num(qty, 0)} qty`}><CountInput value={f.lots} onChange={(lots) => set({ lots })} /></Field>
         </div>
         <Field label="Holding"><Segmented label="Holding" value={f.holding} options={["Intraday", "BTST", "Positional"].map((x) => [x, x])} onChange={(holding) => set({ holding })} /></Field>
         <div className="tp-row">
-          <Field label="Entry price"><PriceInput aria-label="Entry price" value={f.entry} onChange={(entry) => { set({ entry }); if (preset != null && tick(entry) > 0) applyPreset(preset, tick(entry)); }} /></Field>
-          <Field label="Stop loss"><PriceInput aria-label="Stop loss" tone="sl" value={f.sl} onChange={(sl) => { set({ sl }); setPreset(null); }} /></Field>
+          <Field label="Entry price"><PriceInput aria-label="Entry price" from={ltp} value={f.entry} onChange={(entry) => { set({ entry }); if (preset != null && tick(entry) > 0) applyPreset(preset, tick(entry)); }} /></Field>
+          <Field label="Stop loss"><PriceInput aria-label="Stop loss" tone="sl" from={f.entry} value={f.sl} onChange={(sl) => { set({ sl }); setPreset(null); }} /></Field>
         </div>
         <div className="tp-row three">
-          {[0, 1, 2].map((i) => <Field key={i} label={`Target ${i + 1}`}><PriceInput aria-label={`Target ${i + 1}`} tone="tp" placeholder={i ? "Optional" : ""} value={f.targets[i]} onChange={(v) => { set({ targets: f.targets.map((x, n) => (n === i ? v : x)) }); setPreset(null); }} /></Field>)}
+          {[0, 1, 2].map((i) => <Field key={i} label={`Target ${i + 1}`}><PriceInput aria-label={`Target ${i + 1}`} tone="tp" placeholder={i ? "Optional" : ""} from={f.targets[i - 1] || f.entry} value={f.targets[i]} onChange={(v) => { set({ targets: f.targets.map((x, n) => (n === i ? v : x)) }); setPreset(null); }} /></Field>)}
         </div>
         <div className="tp-presets" role="group" aria-label="Quick levels">{LEVEL_PRESETS[f.segment].map((p, i) => <button key={p} className={preset === i ? "on" : ""} onClick={() => applyPreset(i)}>SL {p}%</button>)}
           {!manual && <button disabled={!ltp} onClick={() => { set({ entry: ltp.toFixed(2) }); applyPreset(preset ?? 1, ltp); }}><Icon name="reset" /> Use LTP</button>}</div>
@@ -1804,8 +1840,8 @@ function ModifyModal({ t, onClose }) {
   const save = async () => { if (await act({ type: "trade.modify", id: t.id, entry, sl, targets, price: live ? q?.ltp : null })) { toast("Levels changed. Clients were informed."); onClose(); } };
   return (
     <Modal title={`Change levels: ${contractLabel(t)}`} onClose={onClose} footer={<><button className="tp-btn" onClick={onClose}>Back</button><button className="tp-btn primary" disabled={errors.length > 0} onClick={save}>Save and inform clients</button></>}>
-      <div className="tp-row"><Field label="Entry price" hint={isOpen(t) ? "already active" : ""}><PriceInput aria-label="Entry price" value={entry} disabled={isOpen(t)} onChange={setEntry} /></Field><Field label="Stop loss"><PriceInput aria-label="Stop loss" tone="sl" value={sl} onChange={setSl} /></Field></div>
-      <div className="tp-row three">{[0, 1, 2].map((i) => <Field key={i} label={`Target ${i + 1}`} hint={i < t.hits ? "hit" : ""}><PriceInput aria-label={`Target ${i + 1}`} tone="tp" value={targets[i]} disabled={i < t.hits} onChange={(v) => setTargets(targets.map((x, n) => (n === i ? v : x)))} /></Field>)}</div>
+      <div className="tp-row"><Field label="Entry price" hint={isOpen(t) ? "already active" : ""}><PriceInput aria-label="Entry price" value={entry} disabled={isOpen(t)} onChange={setEntry} /></Field><Field label="Stop loss"><PriceInput aria-label="Stop loss" tone="sl" from={entry} value={sl} onChange={setSl} /></Field></div>
+      <div className="tp-row three">{[0, 1, 2].map((i) => <Field key={i} label={`Target ${i + 1}`} hint={i < t.hits ? "hit" : ""}><PriceInput aria-label={`Target ${i + 1}`} tone="tp" from={targets[i - 1] || entry} value={targets[i]} disabled={i < t.hits} onChange={(v) => setTargets(targets.map((x, n) => (n === i ? v : x)))} /></Field>)}</div>
       {live && <LivePrice c={t} />}
       {errors.length > 0 && <ul className="tp-errors">{errors.map((x) => <li key={x}>{x}</li>)}</ul>}
       <p className="tp-note">Old values stay in the trade history with the time of change.</p>
@@ -1821,7 +1857,7 @@ function PriceModal({ t, event, onClose }) {
   const save = async () => { if (await act({ type: "trade.record", id: t.id, event, price: tick(price) })) { toast(book ? "Booking recorded. Clients were informed." : "Trade closed. Clients were informed."); onClose(); } };
   return (
     <Modal title={`${book ? "Book half" : "Close trade"}: ${contractLabel(t)}`} onClose={onClose} footer={<><button className="tp-btn" onClick={onClose}>Back</button><button className="tp-btn primary" disabled={!(tick(price) > 0)} onClick={save}>{book ? "Record booking" : "Close trade"}</button></>}>
-      <Field label="Price"><PriceInput aria-label="Price" value={price} onChange={setPrice} /></Field>
+      <Field label="Price"><PriceInput aria-label="Price" from={t.entry} value={price} onChange={setPrice} /></Field>
       <p className="tp-note">Clients see this price as recorded by you. It can&apos;t be changed later.</p>
     </Modal>
   );
@@ -2772,8 +2808,8 @@ const CSS = `
 /* publish */
 .tp-publish{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
 .tp-picker{position:relative} .tp-picker .cur{display:flex;align-items:center;gap:10px;width:100%;height:52px;padding:0 12px 0 7px;border:1px solid var(--line);border-radius:12px;background:#F8FAFC;text-align:left} .tp-picker .cur b{font-weight:800} .tp-picker .cur small{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tp-picker .tp-av{width:36px;height:36px;font-size:12px} .tp-picker .pop{position:absolute;inset:calc(100% + 6px) 0 auto;z-index:30;padding:8px;border:1px solid var(--line);border-radius:14px;background:#fff;box-shadow:0 18px 40px -16px rgba(14,23,38,.4)} .tp-picker ul{max-height:290px;margin-top:6px;overflow-y:auto;overscroll-behavior:contain}
-.tp-picker li button{display:flex;align-items:center;gap:10px;width:100%;padding:7px;border:0;border-radius:10px;background:none;text-align:left} .tp-picker li button:hover,.tp-picker li button:focus-visible{background:var(--paper)} .tp-picker li[aria-selected=true] button{background:var(--blue-wash)} .tp-picker li span:not(.tp-av){flex:1;display:flex;flex-direction:column} .tp-picker em{font-style:normal;font-weight:700} .tp-picker .none{padding:16px;text-align:center;color:var(--ink-3)}
+.tp-picker .tp-av{width:36px;height:36px;font-size:12px} .tp-picker .pop{position:absolute;inset:calc(100% + 6px) 0 auto;z-index:30;padding:8px;border:1px solid var(--line);border-radius:14px;background:#fff;box-shadow:0 18px 40px -16px rgba(14,23,38,.4)} .tp-picker ul{max-height:290px;margin-top:6px;padding:2px 0 3px;overflow-y:auto;overscroll-behavior:contain}
+.tp-picker li button{display:flex;align-items:center;gap:10px;width:100%;padding:7px;border:0;border-radius:10px;background:none;text-align:left} .tp-picker li button:hover,.tp-picker li button:focus-visible{background:var(--paper)} .tp-picker li[aria-selected=true] button{background:var(--blue-wash)} .tp-picker li.at button{box-shadow:inset 0 0 0 1.5px var(--blue)} .tp-picker li span:not(.tp-av){flex:1;display:flex;flex-direction:column} .tp-picker em{font-style:normal;font-weight:700} .tp-picker .none{padding:16px;text-align:center;color:var(--ink-3)}
 .tp-quote{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;padding:12px 14px;border-radius:12px;background:var(--blue-wash);border:1px solid var(--blue-100)} .tp-quote b{font-weight:800} .tp-quote>div:first-child small{display:block;overflow-wrap:anywhere} .tp-quote .tp-ltp{align-items:flex-end}
 .tp-price{--tone:var(--blue);--ring:var(--blue-wash);display:flex;align-items:center;gap:4px;height:44px;padding-left:10px;border:1px solid var(--line);border-left:3px solid var(--tone);border-radius:12px;background:#F8FAFC;color:var(--ink-3);font-weight:700;min-width:0} .tp-price.sl{--tone:var(--red);--ring:var(--red-wash)} .tp-price.tp{--tone:var(--green);--ring:var(--green-wash)} .tp-price:focus-within{border-color:var(--tone);background:#fff;box-shadow:0 0 0 3px var(--ring)}
 .tp-price i{font-style:normal} .tp-row.three .tp-price{padding-left:9px} .tp-row.three .tp-price i{display:none} .tp-row.three input::placeholder{font-size:13px;font-weight:600}

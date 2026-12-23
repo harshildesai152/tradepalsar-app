@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 (2026-12-23), keyboard, not deployed
+
+- **Up and Down keys** now change every number: lots, quantity, lot size and strike did not react before. Lots move by 1, prices by 0.05, strikes to the next real strike. With Shift they move ten steps. Holding the key keeps counting. An empty box starts at a sensible number.
+- The keys also move in the instrument list, and Enter picks the marked row.
+
 ## 0.3.0 (2026-12-23), one-tap publishing and P&L per lot, not deployed
 
 - **Publish in one tap.** The "Check before publishing" window and its tick are gone. The statement stands next to the button and is stored with every publish. The reason is optional for an AP; a research analyst still has to give one. Only an entry price far from the market asks for a second tap.
