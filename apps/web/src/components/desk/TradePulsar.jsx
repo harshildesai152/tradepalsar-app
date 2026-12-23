@@ -2455,7 +2455,7 @@ function DemoRoot({ onReset }) {
       <span className="sp" />
       {full && <em>Browser storage is full, new changes won&apos;t survive a refresh</em>}
       <button onClick={() => feed.drop()}><Icon name="wifiOff" /> Test price loss</button>
-      <button onClick={onReset}><Icon name="reset" /> Reset</button>
+      <ConfirmButton confirm="Tap again to clear" onConfirm={onReset}><Icon name="reset" /> Reset</ConfirmButton>
     </div>
   );
   return <Desk app={app} state={state} user={user} act={act} system={system} feed={feed} isDemo brokers={DEMO_BROKERS} demo={bar} />;
@@ -2494,7 +2494,6 @@ export default function TradePulsar({ app = "ap", user = null, backend = null, f
   const [round, setRound] = useState(0);
   useSimulatedClock(!backend);
   const reset = () => {
-    if (!window.confirm("Clear all demo changes in this browser?")) return;
     try { localStorage.removeItem(STORE_KEY); } catch { /* storage blocked */ }
     demoAnchor = null;
     setRound((n) => n + 1);
@@ -2527,6 +2526,7 @@ const CSS = `
 /* demo bar */
 .tp-demo{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 20px;background:#101B33;color:#fff;font-size:12.5px;font-weight:700}
 .tp-demo .sp{flex:1} .tp-demo em{color:#FFC46B;font-style:normal} .tp-demo>button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid rgba(255,255,255,.25);border-radius:8px;background:none}
+.tp-root .tp-demo .tp-btn{min-height:30px;padding:0 10px;color:#fff;background:none;border-color:rgba(255,255,255,.25);font-size:12.5px} .tp-root .tp-demo .tp-btn.armed{background:var(--red)}
 .tp-demo .tp-seg{background:rgba(255,255,255,.12);padding:3px} .tp-demo .tp-seg button{height:26px;padding:0 10px;color:#C9D4E8} .tp-demo .tp-seg button.on{color:var(--ink)}
 .tp-root .tp-demo select{width:auto;height:32px;font-size:12.5px}
 
