@@ -1,11 +1,13 @@
-# Runs the server tests and builds the website on every push and pull request.
-# It deploys nothing.
+# Runs the server tests and builds the website. It deploys nothing.
+#
+# Started by hand for now (Actions tab, "CI", "Run workflow"): GitHub does not start any job on this
+# account until its billing problem is solved (Settings, "Billing & plans"). Then add:
+#   push:
+#     branches: [main]
+#   pull_request:
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
