@@ -2453,7 +2453,7 @@ function DemoRoot({ onReset }) {
       <Segmented label="App" value={app} options={[["ap", "AP app"], ["client", "Client app"], ["review", "Reviewer"]]} onChange={setApp} />
       {app === "client" && <select value={clientId || ""} aria-label="Demo client" onChange={(ev) => setClientId(ev.target.value || null)}>{state.clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}<option value="">New client</option></select>}
       <span className="sp" />
-      {full && <em>Browser storage is full, new changes won&apos;t survive a refresh</em>}
+      {full && <em>Changes can&apos;t be saved here and will be lost on refresh</em>}
       <button onClick={() => feed.drop()}><Icon name="wifiOff" /> Test price loss</button>
       <ConfirmButton confirm="Tap again to clear" onConfirm={onReset}><Icon name="reset" /> Reset</ConfirmButton>
     </div>
