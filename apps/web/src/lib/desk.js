@@ -89,6 +89,7 @@ export function createDesk(app, myId) {
       return read("channels", "audit");
     },
     "channel.archive": async (a) => { await post(`/api/broker/groups/${a.id}/archive?archived=${!seen.channels.get(a.id)?.archived}`); return read("channels", "audit"); },
+    "channel.default": async (a) => { await post(`/api/broker/groups/${a.id}/default?on=${Boolean(a.on)}`); return read("channels"); },
     "channel.members": async (a) => {
       const old = seen.channels.get(a.id)?.memberIds || [];
       await post(`/api/broker/groups/${a.id}/members`, { add: a.memberIds.filter((x) => !old.includes(x)), remove: old.filter((x) => !a.memberIds.includes(x)) });

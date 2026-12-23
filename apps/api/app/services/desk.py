@@ -91,7 +91,8 @@ async def _channels(s: AsyncSession, p: Principal) -> list[dict]:
             members.setdefault(gid, []).append(str(uid))
     return [{"id": str(g.id), "apId": str(p.tenant_id), "name": g.name, "about": g.description or "", "category": g.category,
              "replies": g.clients_can_post, "archived": g.archived_at is not None, "createdAt": ms(g.created_at),
-             "memberIds": members.get(g.id, []) if p.is_broker else [str(p.user_id)]} for g in groups]
+             "memberIds": members.get(g.id, []) if p.is_broker else [str(p.user_id)],
+             **({"byDefault": g.is_default} if p.is_broker else {})} for g in groups]
 
 
 _EVENT = {

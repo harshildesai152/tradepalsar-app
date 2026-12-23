@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (2026-12-23), one-tap publishing and P&L per lot, not deployed
+
+- **Publish in one tap.** The "Check before publishing" window and its tick are gone. The statement stands next to the button and is stored with every publish. The reason is optional for an AP; a research analyst still has to give one. Only an entry price far from the market asks for a second tap.
+- **Default channels.** A channel marked "Default" is already ticked on every new trade. A single trade channel is ticked by itself. The button says how many clients will get the trade, and a channel without clients is refused with a clear message.
+- **P&L per lot** in F&O and for the whole quantity in equity, on cards, dashboards, chat and history. The publish form shows the loss at stop for one lot, and for all lots when there are more.
+- **Latest activity can be hidden** on the AP's overview and the client's dashboard. The choice is kept on the device. The lines are shorter.
+- **Fixed.** Every field shows one focus line instead of two. Touching a price box no longer switches the quick level off, so stop loss and targets keep following the entry price. A button that asks for a second tap no longer moves. Trade names no longer break in narrow cards.
+- Migration `0004` adds one column (`client_groups.is_default`). API tests: 77 to 79.
+
 ## 0.2.1 (2026-12-23), fixes after a full review, not deployed
 
 - **Fixed, server and connection.** Older chat messages were added below the new ones; they now go to their own place. A quiet chat can load its old messages (before, it looked empty). An update was lost when one read failed; it is now asked for again. A client who is removed while the app is open no longer keeps seeing the trades. Form errors use plain words. Members removed from a channel no longer get its pin events.

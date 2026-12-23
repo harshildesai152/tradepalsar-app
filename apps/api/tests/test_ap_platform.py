@@ -269,7 +269,6 @@ async def test_publish_rules(client):
         return r.status_code, r.json()["detail"]["code"] if r.status_code != 201 else None
 
     assert await code(agreed=False) == (422, "AGREEMENT_REQUIRED")
-    assert await code(rationale="  ") == (422, "REASON_REQUIRED")
     assert await code(channel_ids=[]) == (422, "EMPTY_AUDIENCE")
     assert await code(channel_ids=[edu]) == (422, "WRONG_CHANNEL")
     assert await code(channel_ids=[empty]) == (422, "NO_RECIPIENTS")
@@ -424,3 +423,44 @@ def test_form_errors_are_in_plain_words():
     assert plain_error({"type": "value_error", "loc": ("body",), "msg": "Value error, choose the expiry"}) == "Choose the expiry."
     assert plain_error({"type": "uuid_parsing", "loc": ("body", "channel_ids", 0)}) == "Channel is not valid."
     assert plain_error({}) == "Request is not valid."
+
+
+async def test_one_tap_publish_needs_no_reason_and_keeps_the_statement(client):
+    _, ap = await verified_ap(client)
+    ravi = await make_client(client, ap, "Ravi")
+    ch = await channel(ap, members=[ravi])
+    r = await ap.post("/api/desk/trades/publish", json=trade([ch], rationale=""))
+    assert r.status_code == 201, r.text
+    got = await one_trade(ravi, r.json()["id"])
+    assert got["rationale"] == "" and got["lotSize"] == 65
+    # a research analyst still has to give one: the record is their duty
+    r = await ap.post("/api/desk/trades/publish", json=trade([ch], rationale=" ", category="RESEARCH"))
+    assert (r.status_code, r.json()["detail"]["code"]) == (422, "REASON_REQUIRED")
+    # publishing is the confirmation, and it is stored with the version of the statement shown
+    async with session_for(RLSContext.system()) as s:
+        kept = (await s.execute(select(m.Consent.version).where(m.Consent.kind == "publish_statement", m.Consent.user_id == uuid.UUID(ap.user_id)))).scalars().all()
+    assert kept == ["2026-12-23"]
+
+
+async def test_default_channel(client):
+    admin, ap = await verified_ap(client)
+    other = await make_broker(client, admin, "Other Desk")
+    ravi = await make_client(client, ap, "Ravi")
+    ch = await channel(ap, members=[ravi])
+    edu = await channel(ap, "Learning", "EDUCATION")
+
+    async def default() -> bool:
+        return next(c for c in (await desk(ap, "channels"))["channels"] if c["id"] == ch)["byDefault"]
+
+    assert await default() is False
+    assert (await ap.post(f"/api/broker/groups/{ch}/default?on=true")).status_code == 200
+    assert await default() is True
+    assert "byDefault" not in (await desk(ravi, "channels"))["channels"][0]  # the AP's own choice, not for clients
+    assert (await ap.post(f"/api/broker/groups/{edu}/default?on=true")).json()["detail"]["code"] == "NOT_A_TRADE_CHANNEL"
+    assert (await other.post(f"/api/broker/groups/{ch}/default?on=false")).status_code == 404
+    assert (await ravi.post(f"/api/broker/groups/{ch}/default?on=false")).status_code == 403
+    # renaming the channel keeps the choice
+    assert (await ap.patch(f"/api/broker/groups/{ch}", json={"name": "Index calls"})).status_code == 200
+    assert await default() is True
+    assert (await ap.post(f"/api/broker/groups/{ch}/default?on=false")).status_code == 200
+    assert await default() is False

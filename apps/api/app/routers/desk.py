@@ -169,7 +169,7 @@ async def save_draft(body: TradeIn, request: Request, p: Principal = Depends(req
 @router.post("/trades/publish", status_code=201)
 async def publish(body: PublishIn, request: Request, idempotency_key: str | None = Header(default=None, max_length=100),
                   p: Principal = Depends(require_broker), s: AsyncSession = Depends(broker_db)):
-    """Save and publish together. Repeating the call with the same Idempotency-Key never publishes twice."""
+    """Save and publish together. `agreed` stands for the statement shown next to the Publish button. Repeating the call with the same Idempotency-Key never publishes twice."""
     if idempotency_key:
         await s.execute(pg_insert(m.IdempotencyKey).values(key=idempotency_key, user_id=p.user_id, scope="desk.publish", response={},
                                                            created_at=m.utcnow()).on_conflict_do_nothing())
@@ -180,8 +180,10 @@ async def publish(body: PublishIn, request: Request, idempotency_key: str | None
             return row.response
     if not body.agreed:
         raise api_error(422, "AGREEMENT_REQUIRED", "Confirm the publishing statement.")
-    if not body.rationale.strip():
-        raise api_error(422, "REASON_REQUIRED", "Add a reason for the trade.")
+    # Optional for an AP, who must be able to share a trade in one tap. A research analyst has to keep the reason on record:
+    # SEBI (Research Analysts) Regulations 2014, reg. 25(1)(iii).
+    if body.category == "RESEARCH" and not body.rationale.strip():
+        raise api_error(422, "REASON_REQUIRED", "Add a reason. SEBI asks research analysts to keep it on record.")
     if not body.channel_ids:
         raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one channel.")
     sig = await _save(s, p, body)
@@ -191,7 +193,7 @@ async def publish(body: PublishIn, request: Request, idempotency_key: str | None
     if not people:
         raise api_error(422, "NO_RECIPIENTS", "These channels have no active clients yet.")
     sig = await svc.publish(s, p, sig.id, audience, len(people), client_ip(request))
-    s.add(m.Consent(user_id=p.user_id, tenant_id=p.tenant_id, kind="publish_statement", version="2026-12", ip=client_ip(request),
+    s.add(m.Consent(user_id=p.user_id, tenant_id=p.tenant_id, kind="publish_statement", version="2026-12-23", ip=client_ip(request),
                     user_agent=(request.headers.get("user-agent") or "")[:255]))
     out = {"id": str(sig.id), "recipients": len(people)}
     if idempotency_key:

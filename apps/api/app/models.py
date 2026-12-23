@@ -194,6 +194,7 @@ class ClientGroup(Base):
     clients_can_post: Mapped[bool] = mapped_column(Boolean, default=False)
     # What the channel is for; decides who may post in it. Fixed after creation.
     category: Mapped[str] = mapped_column(String(16), default="BROKER", server_default="BROKER")
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))  # ticked on every new trade
     archived_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     created_by: Mapped[uuid.UUID] = _fk("users.id", index=False)
     created_at: Mapped[datetime] = _ts()

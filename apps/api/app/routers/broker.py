@@ -19,7 +19,7 @@ from app.deps import Principal, api_error, client_ip, db_for, require_broker, re
 from app.security import new_token, token_hash
 from app.services.chat import ensure_group_conversation, sync_group_members
 from app.services.common import audit, enqueue, page_limit
-from app.services.permissions import require_category
+from app.services.permissions import TRADE_CATEGORIES, require_category
 
 router = APIRouter(prefix="/api/broker", tags=["broker"])
 broker_db = db_for(require_broker)
@@ -382,6 +382,18 @@ async def set_group_archived(group_id: uuid.UUID, request: Request, archived: bo
     g.archived_at = m.utcnow() if archived else None
     await audit(s, "group.archive" if archived else "group.restore", actor=p.user, tenant_id=p.tenant_id, target_type="group",
                 target_id=g.id, data={"name": g.name}, ip=client_ip(request))
+    await s.commit()
+    return {"ok": True}
+
+
+@router.post("/groups/{group_id}/default")
+async def set_group_default(group_id: uuid.UUID, on: bool = True, p: Principal = Depends(require_broker),
+                            s: AsyncSession = Depends(broker_db)):
+    """Whether this channel is already selected when the AP starts a new trade. A choice of the workspace, not an access right."""
+    g = await _get_group(s, p, group_id)
+    if g.category not in TRADE_CATEGORIES:
+        raise api_error(422, "NOT_A_TRADE_CHANNEL", "Trades can't be sent to this channel.")
+    g.is_default = on
     await s.commit()
     return {"ok": True}
 
