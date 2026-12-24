@@ -1,4 +1,6 @@
 """Notifications (in-app + push retries), announcements, support, admin console."""
+import asyncio
+import time
 import uuid
 
 from sqlalchemy import func, select, update
@@ -13,7 +15,7 @@ from conftest import make_admin, make_broker, make_client, publish_signal
 async def _register_device(actor, n=1):
     await process_outbox_once()  # flush earlier account notices so only new events get push
     for i in range(n):
-        r = await actor.post("/api/push/devices", json={"endpoint": f"https://push.example.com/{uuid.uuid4()}",
+        r = await actor.post("/api/push/devices", json={"endpoint": f"https://fcm.googleapis.com/fcm/send/{uuid.uuid4()}",
                                                          "p256dh": "B" * 20, "auth": "A" * 16})
         assert r.status_code == 201, r.text
 
@@ -78,6 +80,43 @@ async def test_push_success_and_expired_subscription(client):
         statuses = sorted(d.status for d in (await s.execute(select(m.NotificationDelivery))).scalars())
         disabled = (await s.execute(select(func.count()).select_from(m.PushDevice).where(m.PushDevice.disabled_at.is_not(None)))).scalar_one()
     assert statuses == ["dead", "sent"] and disabled == 1
+
+
+async def test_push_goes_out_side_by_side_and_does_not_hold_up_events(client):
+    broker = await make_broker(client, await make_admin(client), "Alpha")
+    c1 = await make_client(client, broker, "Ravi")
+    await _register_device(c1, n=10)
+    await publish_signal(broker)
+    await process_outbox_once()
+
+    def slow(device, payload):
+        time.sleep(0.3)
+    began = time.monotonic()
+    async with session_for(RLSContext.system()) as s:
+        job = asyncio.create_task(notify.process_push_deliveries(s, sender=slow))
+        await asyncio.sleep(0.1)
+        # Meanwhile nothing is locked, and a second worker does not send the same ones.
+        async with session_for(RLSContext.system()) as other:
+            assert await notify.process_push_deliveries(other, sender=slow) == 0
+            await other.execute(update(m.NotificationDelivery).values(last_error="x"))
+            await other.commit()
+        assert await job == 10
+    assert time.monotonic() - began < 1.5
+
+
+async def test_only_real_push_services_are_called(client):
+    broker = await make_broker(client, await make_admin(client), "Alpha")
+    body = {"p256dh": "k" * 20, "auth": "a" * 10}
+    for bad in ("http://fcm.googleapis.com/x", "https://169.254.169.254/latest", "https://localhost/xxxx", "https://fcm.googleapis.com.evil.example/x",
+                "https://fcm.googleapis.com@10.0.0.1/x", "https://fcm.googleapis.com:8443/x", "https://evilpush.apple.com.example/x", "https://[bad/xxxx"):
+        assert (await broker.post("/api/push/devices", json={"endpoint": bad, **body})).status_code == 422, bad
+    for good in ("https://fcm.googleapis.com/fcm/send/abc", "https://updates.push.services.mozilla.com/wpush/v2/a", "https://web.push.apple.com/QK",
+                 "https://wns2-pn1p.notify.windows.com/w/?token=a"):
+        assert (await broker.post("/api/push/devices", json={"endpoint": good, **body})).status_code == 201, good
+    await _register_device(broker, n=9)
+    async with session_for(RLSContext.system()) as s:
+        on = select(func.count()).select_from(m.PushDevice).where(m.PushDevice.disabled_at.is_(None))
+        assert await s.scalar(on) == 10, "the oldest ones are switched off"
 
 
 async def test_preferences_suppress_push_but_not_in_app(client):

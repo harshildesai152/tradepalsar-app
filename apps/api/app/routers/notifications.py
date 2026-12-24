@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from urllib.parse import urlsplit
 import uuid
 
 from fastapi import APIRouter, Depends, Request
@@ -102,18 +103,36 @@ class DeviceIn(BaseModel):
     auth: str = Field(min_length=8, max_length=255)
 
 
+# The server sends to this address by itself, so it must be one of the browsers' own services and nothing else:
+# otherwise anyone could make the server call addresses inside its network.
+PUSH_SERVICES = ("fcm.googleapis.com", ".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com")
+
+
+def push_service(endpoint: str) -> bool:
+    try:
+        url = urlsplit(endpoint)
+        host, port = (url.hostname or "").lower(), url.port
+    except ValueError:
+        return False
+    return url.scheme == "https" and port in (None, 443) and "@" not in url.netloc and any(
+        host == x or (x[0] == "." and host.endswith(x)) for x in PUSH_SERVICES)
+
+
 @router.post("/push/devices", status_code=201)
 async def register_device(body: DeviceIn, request: Request, p: Principal = Depends(current_principal),
                           s: AsyncSession = any_db):
-    if not body.endpoint.startswith("https://"):
-        raise api_error(422, "INVALID_ENDPOINT", "Push endpoint must be HTTPS.")
+    if not push_service(body.endpoint):
+        raise api_error(422, "INVALID_ENDPOINT", "This browser's push service is not supported.")
     # The endpoint is unique per browser; re-registering moves it to the current user.
     async with elevated(s):
         await s.execute(pg_insert(m.PushDevice).values(
             id=uuid.uuid4(), user_id=p.user_id, endpoint=body.endpoint, p256dh=body.p256dh, auth=body.auth,
             user_agent=(request.headers.get("user-agent") or "")[:255], created_at=m.utcnow(),
         ).on_conflict_do_update(index_elements=["endpoint"], set_={
-            "user_id": p.user_id, "p256dh": body.p256dh, "auth": body.auth, "disabled_at": None}))
+            "user_id": p.user_id, "p256dh": body.p256dh, "auth": body.auth, "disabled_at": None, "created_at": m.utcnow()}))
+        old = select(m.PushDevice.id).where(m.PushDevice.user_id == p.user_id, m.PushDevice.disabled_at.is_(None)).order_by(
+            m.PushDevice.created_at.desc()).offset(10)  # ten devices for one person are plenty
+        await s.execute(update(m.PushDevice).where(m.PushDevice.id.in_(old)).values(disabled_at=m.utcnow()))
         await s.commit()
     return {"ok": True}
 

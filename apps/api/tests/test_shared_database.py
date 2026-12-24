@@ -190,7 +190,7 @@ async def test_worker_sleeps_until_there_is_work(client):
 async def test_worker_survives_a_database_that_is_away(monkeypatch):
     calls = []
 
-    async def failing():
+    async def failing(kinds):
         calls.append(time.monotonic())
         raise ConnectionRefusedError("away")
 
@@ -198,10 +198,10 @@ async def test_worker_survives_a_database_that_is_away(monkeypatch):
     stop = asyncio.Event()
     task = asyncio.create_task(outbox.worker_loop(stop))
     await asyncio.sleep(0.3)
-    assert len(calls) == 1 and not task.done(), "it waits before the next try"
+    assert len(calls) == 2 and not task.done(), "both workers wait before the next try"
     outbox.wake()
     await asyncio.sleep(0.1)
-    assert len(calls) == 2, "new work means a new try at once"
+    assert len(calls) == 4, "new work means a new try at once"
     stop.set()
     outbox.wake()
     await asyncio.wait_for(task, 2)

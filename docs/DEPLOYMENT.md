@@ -70,7 +70,26 @@ Sign in, set up two-factor authentication (required for admins and APs) and save
 - Have the terms, the privacy policy and `docs/AP_PLATFORM.md` checked by a lawyer.
 - Live prices need a licensed provider. Without one, APs record entry, targets and stop loss themselves.
 
-## 6. Smoke test after deploy
+## 6. How much it carries
+Measured on 24 Dec 2026 on one test machine, with the API held to half a CPU like Render's Starter plan, a database
+of 800,000 notices, 160,000 messages and 101 APs, and 1,000 clients of one AP connected at once:
+
+| | Time |
+|---|---|
+| A new trade is on all 1,000 screens | 0.5 s |
+| A changed stop loss is on all of them | 0.3 s |
+| 1,000 push messages, when each takes the push service 0.12 s | 7 s |
+| Everyone back and up to date after a restart | about 1 min |
+| Memory of the API (Starter has 512 MB) | 170 MB |
+
+The database ran on the same machine, so with Neon every step takes a little longer. If 1,000 people open the app within
+the same minute, half a CPU is fully busy: they wait some seconds. A larger plan helps there. Keep **one** instance:
+open connections and limits live in its memory.
+
+One trade writes about 0.9 KB for each client. An AP with 1,000 clients, 10 trades a day and 3 changes to each adds
+about 25 MB a day, most of it notices that are cleared again. Watch "Database size" under Monitoring.
+
+## 7. Smoke test after deploy
 ```
 cd apps/api && python scripts/e2e_smoke.py --web https://<vercel-url> --ws wss://<render>/ws \
   --admin-email ... --admin-password ... --admin-totp-secret ...

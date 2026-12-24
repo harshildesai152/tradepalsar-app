@@ -14,7 +14,17 @@
 - **Terms and privacy pages**, marked as drafts until a lawyer has checked them.
 - **Safer.** Platform admins cannot publish or change an AP's trades. Clients never see other clients' names. Someone who is removed leaves the open app at once and gets no more notifications. Photos lose their location data before they are sent.
 - **Fixed.** An open app stopped with an error when the instrument list was renewed in the morning. A short loss of connection no longer signs anyone out.
-- The older screens for the same jobs are gone; their addresses lead to the new ones. Migrations `0005` and `0006`. API tests: 162.
+- The older screens for the same jobs are gone; their addresses lead to the new ones. Migrations `0005` and `0006`.
+
+### Speed and security
+- **A trade reaches 1,000 open apps in about half a second** on half a CPU, a new stop loss in a third of one. The event carries the trade itself; before, every app asked the server for everything again. Opening the app costs the server less than half as much.
+- **Notifications on phones go out 20 at a time**, by a worker of their own: 1,000 in about 7 seconds in a test. A slow push service no longer holds up the next trade.
+- **A dead connection is noticed.** After a change from Wi-Fi to mobile data an app could look connected and receive nothing. Now every signal to the server must be answered, and "Updates may be late" shows until it works again.
+- After a restart of the server the open apps come back spread over up to a minute, and ask only for what changed.
+- **Next.js and React updated**: the versions before had known serious security holes.
+- A content policy for all pages, a size limit on every request, and push messages only to the browsers' own services. A password check no longer slows down everyone else.
+- Notices older than 30 days are cleared (7 days when the database fills up). Trades, messages and records stay.
+- Migration `0007` removes indexes nobody used and adds two small ones. API tests: 177.
 
 ### Shared database
 - **The app uses the database TradePulse already has**, in a schema of its own. Every transaction runs as a role that has no rights on TradePulse's tables and cannot skip row-level security. The server refuses to start if that protection would not apply. Tested against a database that also holds TradePulse-like tables, directly and through a transaction pooler like Neon's.
