@@ -1120,11 +1120,12 @@ function LinkPill() {
   const [down, setDown] = useState(false);
   useEffect(() => {
     if (!backend?.watchConnection) return undefined;
-    let timer;
+    let timer = null;
     const check = () => {
+      if (!backend.isConnected()) { timer ??= setTimeout(() => setDown(true), 4000); return; } // a failed try does not start it again
       clearTimeout(timer);
-      if (backend.isConnected()) setDown(false);
-      else timer = setTimeout(() => setDown(true), 4000);
+      timer = null;
+      setDown(false);
     };
     check();
     const off = backend.watchConnection(check);

@@ -15,7 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app import models as m
 from app.config import get_settings
 from app.db import RLSContext, session_for
-from app.security import decrypt, encrypt, hash_password, new_token, token_hash
+from app.security import decrypt, encrypt, make_password_hash, new_token, token_hash
 from app.services import email
 from app.services.common import enqueue
 
@@ -48,7 +48,7 @@ async def end_sessions(s, user: m.User, keep: uuid.UUID | None = None) -> None:
 
 
 async def set_password(s, user: m.User, password: str, keep: uuid.UUID | None = None) -> None:
-    user.password_hash = hash_password(password)
+    user.password_hash = await make_password_hash(password)
     user.failed_logins, user.locked_until = 0, None
     await s.execute(delete(m.OneTimeLink).where(m.OneTimeLink.user_id == user.id, m.OneTimeLink.kind == "reset"))
     await end_sessions(s, user, keep)
@@ -115,7 +115,7 @@ async def first_admin(address: str) -> None:
             if (await s.execute(select(m.User.id).where(m.User.email == address))).first():
                 logger.error("ADMIN_EMAIL belongs to an AP or a client. Use another address for the first admin.")
                 return
-            user = m.User(email=address, full_name="Platform admin", password_hash=hash_password(secrets.token_urlsafe(32)), platform_role="admin")
+            user = m.User(email=address, full_name="Platform admin", password_hash=await make_password_hash(secrets.token_urlsafe(32)), platform_role="admin")
             s.add(user)
             await s.flush()
             s.add(m.AuditLog(action="admin.created", actor_email="start-up", target_type="user", target_id=str(user.id)))

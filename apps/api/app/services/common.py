@@ -25,11 +25,15 @@ class RateLimiter:
         self.limit = limit
         self.window = window_seconds
         self._hits: dict[str, deque[float]] = {}
+        self.sweep_at = 1000
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
         now = time.monotonic()
         with self._lock:
+            if len(self._hits) >= self.sweep_at:  # forget whoever has been quiet, so the list cannot grow for ever
+                self._hits = {k: q for k, q in self._hits.items() if q and q[-1] > now - self.window}
+                self.sweep_at = max(1000, 2 * len(self._hits))
             dq = self._hits.setdefault(key, deque())
             while dq and dq[0] < now - self.window:
                 dq.popleft()

@@ -20,22 +20,30 @@ import uuid
 from fastapi import WebSocket
 
 logger = logging.getLogger(__name__)
+MAX_SOCKETS = 12  # per person: phones, tabs
+AT_ONCE = 200
 
 
 class ConnectionManager:
     def __init__(self) -> None:
-        self._sockets: dict[uuid.UUID, set[WebSocket]] = defaultdict(set)
+        self._sockets: dict[uuid.UUID, dict[WebSocket, None]] = defaultdict(dict)  # in the order they came
         self._lock = asyncio.Lock()
 
     async def add(self, user_id: uuid.UUID, ws: WebSocket) -> None:
         async with self._lock:
-            self._sockets[user_id].add(ws)
+            mine = self._sockets[user_id]
+            mine[ws] = None
+            extra = list(mine)[:-MAX_SOCKETS]  # the oldest
+            for old in extra:
+                del mine[old]
+        for old in extra:
+            await self._close(old, 1000)
 
     async def remove(self, user_id: uuid.UUID, ws: WebSocket) -> None:
         async with self._lock:
             conns = self._sockets.get(user_id)
             if conns:
-                conns.discard(ws)
+                conns.pop(ws, None)
                 if not conns:
                     self._sockets.pop(user_id, None)
 
@@ -54,16 +62,28 @@ class ConnectionManager:
             for uid in set(user_ids):
                 for ws in self._sockets.get(uid, ()):  # copy under lock
                     targets.append((uid, ws))
-        reached = 0
-        for uid, ws in targets:
+        async def send(uid: uuid.UUID, ws: WebSocket) -> bool:
             try:
                 await asyncio.wait_for(ws.send_text(message), timeout=5)
-                reached += 1
+                return True
             except Exception:  # broken socket: drop it, client will reconnect
                 logger.debug("dropping dead socket for %s", uid)
                 await self.remove(uid, ws)
+                await self._close(ws, 1011)
+                return False
+
+        # Side by side: a phone with a bad connection must not hold up everyone after it.
+        reached = 0
+        for i in range(0, len(targets), AT_ONCE):
+            reached += sum(await asyncio.gather(*(send(uid, ws) for uid, ws in targets[i:i + AT_ONCE])))
         return reached
 
+    @staticmethod
+    async def _close(ws: WebSocket, code: int) -> None:
+        try:
+            await asyncio.wait_for(ws.close(code=code), timeout=5)
+        except Exception:  # noqa: BLE001 - it was gone already
+            pass
 
     async def disconnect(self, user_id: uuid.UUID) -> None:
         """Close every socket of this person. Devices that are still signed in connect again by themselves."""
@@ -71,10 +91,7 @@ class ConnectionManager:
             sockets = list(self._sockets.get(user_id, ()))
         for ws in sockets:
             await self.remove(user_id, ws)
-            try:
-                await asyncio.wait_for(ws.close(code=4000), timeout=5)
-            except Exception:  # noqa: BLE001 - it was gone already
-                pass
+            await self._close(ws, 4000)
 
     async def publish_to_all(self, event: str, data: dict[str, Any]) -> int:
         async with self._lock:

@@ -19,7 +19,7 @@ from app.db import RLSContext, session_for
 from app.deps import Principal, api_error, client_ip, current_principal, db_for, require_admin, require_broker
 from app.routers import auth as auth_api
 from app.routers.chat import ALLOWED_TYPES
-from app.security import decrypt_bytes, encrypt, encrypt_bytes, hash_password, password_problems
+from app.security import decrypt_bytes, encrypt, encrypt_bytes, make_password_hash, password_problems
 from app.services import accounts, permissions as perm
 from app.services.common import RateLimiter, audit, enqueue
 from app.services.storage import make_room
@@ -264,7 +264,7 @@ async def join(body: JoinIn, request: Request, response: Response, later: Backgr
             m.TenantMember.tenant_id == t.id, m.TenantMember.role == "client"))).scalar_one()
         if used >= t.max_clients:
             raise api_error(409, "CLIENT_LIMIT", "This AP has no free client seats. Please contact them.")
-        user = m.User(email=email, full_name=body.full_name.strip(), phone=body.phone, password_hash=hash_password(body.password))
+        user = m.User(email=email, full_name=body.full_name.strip(), phone=body.phone, password_hash=await make_password_hash(body.password))
         s.add(user)
         await s.flush()
         s.add_all([

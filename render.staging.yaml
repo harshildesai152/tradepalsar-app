@@ -16,7 +16,7 @@ services:
     branch: main
     buildCommand: pip install -r requirements.txt
     # Free instances have no pre-deploy step, so migrations run (idempotently) on start.
-    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws-max-size 65536 --proxy-headers --forwarded-allow-ips='*'
     healthCheckPath: /api/health
     envVars:
       - key: APP_ENV

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import hashlib
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, File, Response, UploadFile
@@ -371,7 +372,7 @@ async def upload(conv_id: uuid.UUID, file: UploadFile = File(...), p: Principal 
     if not data.startswith(ALLOWED_TYPES[ctype]) or (ctype == "image/webp" and data[8:12] != b"WEBP"):
         raise api_error(415, "TYPE_MISMATCH", "The file's contents don't match its type.")
     await make_room(s, conv.tenant_id, len(data))
-    name = (file.filename or "file").replace("/", "_").replace("\\", "_")[:200]
+    name = re.sub(r"[\\/\x00-\x1f\x7f]", "_", file.filename or "file")[:200]
     att = m.MessageAttachment(tenant_id=conv.tenant_id, conversation_id=conv.id, uploader_id=p.user_id, filename=name,
                               content_type=ctype, size_bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
     s.add(att)

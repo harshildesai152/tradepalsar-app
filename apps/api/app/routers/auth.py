@@ -27,7 +27,7 @@ from app.security import (
     decode_token,
     decrypt,
     encrypt,
-    hash_password,
+    make_password_hash,
     new_recovery_codes,
     new_token,
     new_totp_secret,
@@ -36,7 +36,7 @@ from app.security import (
     token_hash,
     totp_step,
     totp_uri,
-    verify_password,
+    password_matches,
 )
 from app.services import accounts, email as mail
 from app.services.chat import sync_group_members, sync_team
@@ -128,8 +128,10 @@ async def login(body: LoginIn, request: Request, response: Response):
         lockable = user is not None and not user.mfa_enabled
         if lockable:
             _check_lock(user)
-        if not verify_password(body.password, user.password_hash if user else None):
+        await s.commit()  # give the connection back: checking a password takes long
+        if not await password_matches(body.password, user.password_hash if user else None):
             if lockable:
+                user = await s.get(m.User, user.id, with_for_update=True, populate_existing=True)  # tries side by side all count
                 if _wrong(user):
                     await audit(s, "auth.locked", actor=user, ip=client_ip(request))
                 await s.commit()
@@ -233,7 +235,7 @@ async def renew_recovery_codes(body: PasswordIn, request: Request, p: Principal 
         user = await s.get(m.User, p.user_id)
         if not user.mfa_enabled:
             raise api_error(409, "MFA_OFF", "Turn on two-factor authentication first.")
-        if not verify_password(body.password, user.password_hash):
+        if not await password_matches(body.password, user.password_hash):
             raise api_error(422, "WRONG_PASSWORD", "Your password is incorrect.")
         user.recovery_codes = [recovery_hash(c) for c in codes]
         await audit(s, "auth.recovery_codes", actor=user, ip=client_ip(request))
@@ -325,7 +327,7 @@ async def change_password(body: PasswordChangeIn, request: Request, p: Principal
     _strong(body.new_password)
     async with session_for(RLSContext.system()) as s:
         user = await s.get(m.User, p.user_id)
-        if not verify_password(body.current_password, user.password_hash):
+        if not await password_matches(body.current_password, user.password_hash):
             raise api_error(422, "WRONG_PASSWORD", "Your current password is incorrect.")
         await accounts.set_password(s, user, body.new_password, keep=await _family(s, tp_refresh))
         await accounts.alert(s, user, "Your password was changed", "The password of your account was changed just now.")
@@ -491,7 +493,7 @@ async def broker_apply(body: BrokerApplyIn, request: Request, later: BackgroundT
     async with session_for(RLSContext.system()) as s:
         if (await s.execute(select(m.User.id).where(m.User.email == email))).first():
             raise api_error(409, "EMAIL_TAKEN", "An account with this email already exists. Sign in instead.")
-        user = m.User(email=email, full_name=body.full_name.strip(), phone=body.phone, password_hash=hash_password(body.password))
+        user = m.User(email=email, full_name=body.full_name.strip(), phone=body.phone, password_hash=await make_password_hash(body.password))
         tenant = m.Tenant(name=body.business_name.strip(), slug=_slugify(body.business_name), status="pending",
                           contact_email=email, contact_phone=body.phone)
         s.add_all([user, tenant])
@@ -555,7 +557,7 @@ async def accept_invitation(token: str, body: AcceptInviteIn, request: Request, 
             if count >= tenant.max_clients:
                 raise api_error(409, "CLIENT_LIMIT", "Your AP has no free client seats. Please contact them.")
         user = m.User(email=inv.email, full_name=body.full_name.strip(), phone=body.phone or inv.phone,
-                      password_hash=hash_password(body.password), email_verified_at=m.utcnow() if inv.emailed else None)
+                      password_hash=await make_password_hash(body.password), email_verified_at=m.utcnow() if inv.emailed else None)
         s.add(user)
         await s.flush()
         # Clients wait for the broker's approval; staff are active at once.

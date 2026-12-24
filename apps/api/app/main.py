@@ -6,10 +6,11 @@ from contextlib import asynccontextmanager
 import logging
 import time
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers, MutableHeaders
 
 from app.config import get_settings
 from app.db import UnsafeDatabase, check_database, database_is_away, reset_engine
@@ -75,6 +76,54 @@ async def lifespan(app: FastAPI):
     await reset_engine()
 
 
+class TooBig(HTTPException):
+    def __init__(self, file: bool) -> None:
+        super().__init__(413, {"code": "TOO_LARGE", "message": "This file is too big." if file else "This is too much at once."})
+
+
+class Guard:
+    """Refuses requests that are too big before they are read, and adds the security headers."""
+
+    def __init__(self, app, max_upload: int, https: bool) -> None:
+        self.app = app
+        self.max_form = max_upload + 100_000  # the file, and the form around it
+        self.max_other = 500_000
+        self.extra = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "strict-origin-when-cross-origin"}
+        if https:
+            self.extra["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        asked = Headers(scope=scope)
+        limit = self.max_form if asked.get("content-type", "").startswith("multipart/") else self.max_other
+        file = limit == self.max_form
+        seen = 0
+
+        async def send_safely(message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in self.extra.items():
+                    headers.setdefault(name, value)
+                if scope["path"].startswith("/api/"):
+                    headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+
+        async def counted():
+            nonlocal seen
+            message = await receive()
+            seen += len(message.get("body", b""))
+            if seen > limit:
+                raise TooBig(file)  # the app answers this like its own errors
+            return message
+
+        size = asked.get("content-length", "0")
+        if not size.isdigit() or int(size) > limit:
+            exc = TooBig(file)
+            return await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(scope, receive, send_safely)
+        await self.app(scope, counted, send_safely)
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
@@ -88,17 +137,7 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Requested-With"],
     )
 
-    @app.middleware("http")
-    async def security_headers(request: Request, call_next):
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        if request.url.path.startswith("/api/"):
-            response.headers.setdefault("Cache-Control", "no-store")
-        if settings.is_production:
-            response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-        return response
+    app.add_middleware(Guard, max_upload=settings.max_upload_bytes, https=settings.is_production)
 
     @app.exception_handler(RequestValidationError)
     async def validation_handler(request: Request, exc: RequestValidationError):

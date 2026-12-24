@@ -1,7 +1,9 @@
 """Password hashing, JWTs, opaque tokens, TOTP and field encryption."""
 from __future__ import annotations
 
+import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import hashlib
@@ -20,6 +22,19 @@ from app.config import get_settings
 # --- passwords ---------------------------------------------------------------
 
 _DUMMY_HASH = bcrypt.hashpw(b"timing-equaliser", bcrypt.gensalt()).decode()
+
+
+# Checking a password takes a good part of a second on a small server, on purpose. It runs beside the
+# event loop, so everyone else's messages and trades do not wait for someone who signs in.
+_passwords = ThreadPoolExecutor(max_workers=2, thread_name_prefix="password")
+
+
+async def make_password_hash(plain: str) -> str:
+    return await asyncio.get_running_loop().run_in_executor(_passwords, hash_password, plain)
+
+
+async def password_matches(plain: str, hashed: str | None) -> bool:
+    return await asyncio.get_running_loop().run_in_executor(_passwords, verify_password, plain, hashed)
 
 
 def hash_password(plain: str) -> str:
