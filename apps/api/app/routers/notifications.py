@@ -14,7 +14,7 @@ from app import models as m
 from app.config import get_settings
 from app.db import elevated
 from app.deps import (
-    Principal, api_error, client_ip, current_principal, db_for, require_broker, require_client, require_member,
+    Principal, api_error, client_ip, current_principal, db_for, require_admin, require_broker, require_client, require_member,
 )
 from app.services.common import audit, enqueue, page_limit
 from app.services.notify import mark_all_read
@@ -24,6 +24,7 @@ any_db = db_for(current_principal)
 broker_db = db_for(require_broker)
 client_db = db_for(require_client)
 member_db = db_for(require_member)
+admin_db = db_for(require_admin)
 
 CATEGORY_GROUPS = {
     "signals": ("signal",), "updates": ("signal_update",), "cancellations": ("signal_cancel",),
@@ -129,125 +130,66 @@ async def remove_device(body: DeviceDel, p: Principal = Depends(current_principa
     return {"ok": True}
 
 
-# --- announcements -------------------------------------------------------------------
+# --- announcements from Trade Pulsar -----------------------------------------------------
+# An AP announces inside their own channels (a chat message of the kind "announcement").
 
 
 class AnnouncementIn(BaseModel):
     title: str = Field(min_length=3, max_length=160)
-    body: str = Field(min_length=3, max_length=4000)
-    priority: str = Field(default="normal", pattern="^(normal|important)$")
-    audience_kind: str = Field(pattern="^(ALL_CLIENTS|GROUPS|ALL_BROKERS|ALL_USERS|TENANTS|TEAMS)$")
-    group_ids: list[uuid.UUID] = []
-    tenant_ids: list[uuid.UUID] = []
-    confirm_recipient_count: int = Field(ge=1)
+    body: str = Field(min_length=3, max_length=1500)  # the notification carries the whole text
+    audience_kind: str = Field(pattern="^(ALL_CLIENTS|ALL_BROKERS|ALL_USERS|TENANTS|TEAMS)$")
+    tenant_ids: list[uuid.UUID] = Field(default=[], max_length=500)
+    confirm_recipient_count: int = Field(default=0, ge=0)
 
 
-async def resolve_announcement_recipients(s: AsyncSession, p: Principal, body: AnnouncementIn) -> list[tuple[uuid.UUID, uuid.UUID]]:
+async def announcement_recipients(s: AsyncSession, body: AnnouncementIn) -> list[tuple[uuid.UUID, uuid.UUID]]:
     TM, T = m.TenantMember, m.Tenant
-    base = select(TM.user_id, TM.tenant_id).join(T, T.id == TM.tenant_id).where(TM.status == "active", T.status == "active")
-    k = body.audience_kind
-    if p.is_admin:
-        if k == "ALL_USERS":
-            q = base
-        elif k == "ALL_BROKERS":
-            q = base.where(TM.role.in_(("owner", "staff")))
-        elif k == "ALL_CLIENTS":
-            q = base.where(TM.role == "client")
-        elif k == "TENANTS" and body.tenant_ids:
-            q = base.where(TM.tenant_id.in_(body.tenant_ids))
-        elif k == "TEAMS" and body.tenant_ids:  # a message to an AP, who may still be waiting for approval
-            q = select(TM.user_id, TM.tenant_id).where(TM.tenant_id.in_(body.tenant_ids), TM.role.in_(("owner", "staff")), TM.status == "active")
-        else:
-            raise api_error(422, "INVALID_AUDIENCE", "Choose who should receive this announcement.")
+    team, chosen = TM.role.in_(("owner", "staff")), TM.tenant_id.in_(body.tenant_ids)
+    q = select(TM.user_id, TM.tenant_id).join(T, T.id == TM.tenant_id).where(TM.status == "active")
+    if body.audience_kind == "TEAMS":  # a message to an AP, who may still be waiting for approval
+        q = q.where(chosen, team)
     else:
-        q = base.where(TM.tenant_id == p.tenant_id, TM.role == "client")
-        if k == "GROUPS":
-            if not body.group_ids:
-                raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one group.")
-            valid = set((await s.execute(select(m.ClientGroup.id).where(m.ClientGroup.id.in_(body.group_ids),
-                                                                        m.ClientGroup.tenant_id == p.tenant_id))).scalars())
-            if valid != set(body.group_ids):
-                raise api_error(422, "INVALID_AUDIENCE", "One or more groups are not in your workspace.")
-            q = q.where(TM.user_id.in_(select(m.GroupMember.user_id).where(m.GroupMember.group_id.in_(body.group_ids))))
-        elif k != "ALL_CLIENTS":
-            raise api_error(422, "INVALID_AUDIENCE", "Announcements go to all your clients or selected groups.")
+        extra = {"ALL_USERS": (), "ALL_BROKERS": (team,), "ALL_CLIENTS": (TM.role == "client",), "TENANTS": (chosen,)}
+        q = q.where(T.status == "active", *extra[body.audience_kind])
     return list(dict((await s.execute(q)).all()).items())
 
 
-@router.post("/announcements", status_code=201)
-async def create_announcement(body: AnnouncementIn, request: Request, p: Principal = Depends(current_principal)):
-    if not (p.is_admin or p.is_broker):
-        raise api_error(403, "FORBIDDEN", "Only APs and admins can send announcements.")
-    if p.is_broker:
-        await require_broker(p)
-    from app.db import session_for
-
-    async with session_for(p.rls()) as s:
-        recips = await resolve_announcement_recipients(s, p, body)
-        if not recips:
-            raise api_error(422, "NO_RECIPIENTS", "Nobody matches this audience yet.")
-        if len(recips) != body.confirm_recipient_count:
-            raise api_error(409, "AUDIENCE_CHANGED", f"The audience now has {len(recips)} people. Review and confirm again.")
-        tid = m.PLATFORM_TENANT_ID if p.is_admin else p.tenant_id
-        ann = m.Announcement(tenant_id=tid, author_id=p.user_id, title=body.title.strip(), body=body.body.strip(),
-                             priority=body.priority, audience_kind=body.audience_kind, recipient_count=len(recips),
-                             audience={"group_ids": [str(g) for g in body.group_ids], "tenant_ids": [str(t) for t in body.tenant_ids]})
-        s.add(ann)
-        await s.flush()
-        for i in range(0, len(recips), 1000):
-            await s.execute(pg_insert(m.AnnouncementRecipient).values([
-                {"id": uuid.uuid4(), "tenant_id": rt, "announcement_id": ann.id, "user_id": u, "created_at": m.utcnow()}
-                for u, rt in recips[i:i + 1000]]).on_conflict_do_nothing())
-        await enqueue(s, "ANNOUNCEMENT_PUBLISHED", {"announcement_id": str(ann.id)}, f"announcement:{ann.id}", tid)
-        await audit(s, "announcement.publish", actor=p.user, tenant_id=tid, target_type="announcement", target_id=ann.id,
-                    data={"recipients": len(recips), "audience": body.audience_kind}, ip=client_ip(request))
-        await s.commit()
-        return {"id": str(ann.id), "recipient_count": len(recips)}
-
-
 @router.post("/announcements/preview")
-async def preview_announcement(body: AnnouncementIn, p: Principal = Depends(current_principal)):
-    if not (p.is_admin or p.is_broker):
-        raise api_error(403, "FORBIDDEN", "Not allowed.")
-    from app.db import session_for
+async def preview_announcement(body: AnnouncementIn, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
+    return {"recipient_count": len(await announcement_recipients(s, body))}
 
-    async with session_for(p.rls()) as s:
-        return {"recipient_count": len(await resolve_announcement_recipients(s, p, body))}
+
+@router.post("/announcements", status_code=201)
+async def create_announcement(body: AnnouncementIn, request: Request, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
+    recips = await announcement_recipients(s, body)
+    if not recips:
+        raise api_error(422, "NO_RECIPIENTS", "Nobody matches this audience yet.")
+    if len(recips) != body.confirm_recipient_count:
+        raise api_error(409, "AUDIENCE_CHANGED", f"The audience now has {len(recips)} people. Review and confirm again.")
+    tid = m.PLATFORM_TENANT_ID
+    ann = m.Announcement(tenant_id=tid, author_id=p.user_id, title=body.title.strip(), body=body.body.strip(), priority="normal",
+                         audience_kind=body.audience_kind, recipient_count=len(recips), audience={"tenant_ids": [str(t) for t in body.tenant_ids]})
+    s.add(ann)
+    await s.flush()
+    for i in range(0, len(recips), 1000):
+        await s.execute(pg_insert(m.AnnouncementRecipient).values([
+            {"id": uuid.uuid4(), "tenant_id": rt, "announcement_id": ann.id, "user_id": u, "created_at": m.utcnow()}
+            for u, rt in recips[i:i + 1000]]).on_conflict_do_nothing())
+    await enqueue(s, "ANNOUNCEMENT_PUBLISHED", {"announcement_id": str(ann.id)}, f"announcement:{ann.id}", tid)
+    await audit(s, "announcement.publish", actor=p.user, tenant_id=tid, target_type="announcement", target_id=ann.id,
+                data={"recipients": len(recips), "audience": body.audience_kind}, ip=client_ip(request))
+    await s.commit()
+    return {"id": str(ann.id), "recipient_count": len(recips)}
 
 
 @router.get("/announcements")
-async def list_announcements(limit: int = 30, p: Principal = Depends(current_principal), s: AsyncSession = any_db):
-    lim = page_limit(limit)
-    if p.is_admin:
-        q = select(m.Announcement, m.AnnouncementRecipient.read_at.label("r")).outerjoin(
-            m.AnnouncementRecipient, (m.AnnouncementRecipient.announcement_id == m.Announcement.id) &
-            (m.AnnouncementRecipient.user_id == p.user_id)).where(m.Announcement.tenant_id == m.PLATFORM_TENANT_ID)
-    elif p.is_broker:
-        # What I sent to my clients + what Trade Pulsar sent me.
-        AR = m.AnnouncementRecipient
-        q = select(m.Announcement, AR.read_at.label("r")).outerjoin(
-            AR, (AR.announcement_id == m.Announcement.id) & (AR.user_id == p.user_id)).where(
-            (m.Announcement.tenant_id == p.tenant_id) | (AR.user_id == p.user_id))
-    else:
-        AR = m.AnnouncementRecipient
-        q = select(m.Announcement, AR.read_at.label("r")).join(AR, AR.announcement_id == m.Announcement.id).where(AR.user_id == p.user_id)
-    rows = (await s.execute(q.order_by(m.Announcement.created_at.desc()).limit(lim))).all()
-    async with elevated(s):  # the names of the senders
-        tnames = dict((await s.execute(select(m.Tenant.id, m.Tenant.name).where(m.Tenant.id.in_({a.tenant_id for a, _ in rows})))).all()) if rows else {}
-    return [{"id": str(a.id), "title": a.title, "body": a.body, "priority": a.priority, "created_at": a.created_at,
-             "from": "Trade Pulsar" if a.tenant_id == m.PLATFORM_TENANT_ID else tnames.get(a.tenant_id),
-             "mine": (a.author_id == p.user_id) or (p.is_broker and a.tenant_id == p.tenant_id),
-             "recipient_count": a.recipient_count if not p.is_client else None,
-             "audience_kind": a.audience_kind if not p.is_client else None, "read": r is not None} for a, r in rows]
-
-
-@router.post("/announcements/{ann_id}/read")
-async def read_announcement(ann_id: uuid.UUID, p: Principal = Depends(current_principal), s: AsyncSession = any_db):
-    await s.execute(update(m.AnnouncementRecipient).where(m.AnnouncementRecipient.announcement_id == ann_id,
-                                                          m.AnnouncementRecipient.user_id == p.user_id,
-                                                          m.AnnouncementRecipient.read_at.is_(None)).values(read_at=m.utcnow()))
-    await s.commit()
-    return {"ok": True}
+async def list_announcements(limit: int = 30, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
+    A = m.Announcement
+    rows = (await s.execute(select(A).where(A.tenant_id == m.PLATFORM_TENANT_ID).order_by(A.created_at.desc()).limit(page_limit(limit)))).scalars().all()
+    ids = {uuid.UUID(t) for a in rows for t in (a.audience or {}).get("tenant_ids", [])}
+    names = dict((await s.execute(select(m.Tenant.id, m.Tenant.name).where(m.Tenant.id.in_(ids)))).all()) if ids else {}
+    return [{"id": str(a.id), "title": a.title, "body": a.body, "created_at": a.created_at, "audience_kind": a.audience_kind, "recipient_count": a.recipient_count,
+             "tenants": [names.get(uuid.UUID(t), "") for t in (a.audience or {}).get("tenant_ids", [])]} for a in rows]
 
 
 # --- support & complaints --------------------------------------------------------------
@@ -285,17 +227,20 @@ async def create_ticket(body: TicketIn, request: Request, p: Principal = Depends
 
 @router.get("/support/tickets")
 async def list_tickets(status: str | None = None, p: Principal = Depends(require_member), s: AsyncSession = member_db):
-    q = select(m.SupportTicket, m.User.full_name).join(m.User, m.User.id == m.SupportTicket.user_id)
+    T = m.SupportTicket
+    q = select(T, m.User.full_name).join(m.User, m.User.id == T.user_id)
     if p.is_client:
-        q = q.where(m.SupportTicket.user_id == p.user_id)
+        q = q.where(T.user_id == p.user_id)
     elif p.is_broker:
-        q = q.where(m.SupportTicket.tenant_id == p.tenant_id)
+        q = q.where(T.tenant_id == p.tenant_id)
     if status:
-        q = q.where(m.SupportTicket.status == status)
-    rows = (await s.execute(q.order_by(m.SupportTicket.created_at.desc()).limit(200))).all()
+        q = q.where(T.status == status)
+    rows = (await s.execute(q.order_by(T.created_at.desc()).limit(200))).all()
+    names = dict((await s.execute(select(m.Tenant.id, m.Tenant.name).where(m.Tenant.id.in_({t.tenant_id for t, _ in rows})))).all()) if p.is_admin and rows else {}
     return [{"id": str(t.id), "kind": t.kind, "subject": t.subject, "body": t.body, "status": t.status,
-             "resolution": t.resolution, "created_at": t.created_at, "resolved_at": t.resolved_at,
-             "from": n if not p.is_client else None, "tenant_id": str(t.tenant_id) if p.is_admin else None} for t, n in rows]
+             "resolution": t.resolution, "created_at": t.created_at, "resolved_at": t.resolved_at, "mine": t.user_id == p.user_id,
+             "from": n if not p.is_client else None,
+             **({"tenant_id": str(t.tenant_id), "tenant": names.get(t.tenant_id)} if p.is_admin else {})} for t, n in rows]
 
 
 class TicketReplyIn(BaseModel):

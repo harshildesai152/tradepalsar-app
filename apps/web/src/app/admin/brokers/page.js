@@ -3,15 +3,16 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Building2, Search } from "lucide-react";
+import { Building2 } from "lucide-react";
+import { SearchInput, TENANT_TONE } from "@/components/admin/Forms";
 import AppShell from "@/components/shell/AppShell";
-import { Badge, Card, EmptyState, ErrorState, Input, LoadingList, PageHeader, Table, Tabs } from "@/components/ui";
+import { Badge, Card, EmptyState, ErrorState, LoadingList, PageHeader, Table, Tabs } from "@/components/ui";
 import { qs } from "@/lib/api";
 import { fmtDate } from "@/lib/format";
 import { useApi, useDebounced } from "@/lib/hooks";
 
-const TENANT_TONE = { active: "buy", pending: "warn", suspended: "sell", rejected: "neutral" };
 const MODE_TONE = { disabled: "neutral", pilot: "warn", live: "buy" };
+const TABS = [["", "All"], ["pending", "Waiting"], ["active", "Active"], ["suspended", "Suspended"], ["rejected", "Rejected"]].map(([value, label]) => ({ value, label }));
 
 function Inner() {
   const router = useRouter();
@@ -22,32 +23,29 @@ function Inner() {
   const { data, error, loading, reload } = useApi(`/api/admin/tenants${qs({ status, q: dq })}`);
   return (
     <>
-      <PageHeader title="Sub-brokers" />
+      <PageHeader title="Authorised Persons" />
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <Tabs value={status} onChange={setStatus} tabs={[["", "All"], ["pending", "Pending"], ["active", "Active"], ["suspended", "Suspended"], ["rejected", "Rejected"]].map(([value, label]) => ({ value, label }))} />
-        <div className="relative sm:w-64">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint" />
-          <Input className="pl-9" placeholder="Name or email" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search sub-brokers" />
-        </div>
+        <Tabs value={status} onChange={setStatus} tabs={TABS} />
+        <SearchInput className="sm:w-64" placeholder="Name or email" value={q} onChange={setQ} />
       </div>
       {loading ? <LoadingList rows={4} /> : error ? <ErrorState error={error} onRetry={reload} /> : !data.length ? (
-        <Card><EmptyState icon={Building2} title="No sub-brokers here" /></Card>
+        <Card><EmptyState icon={Building2} title="No APs here" /></Card>
       ) : (
         <>
           <div className="space-y-2 lg:hidden">
             {data.map((t) => (
               <Card key={t.id} as={Link} href={`/admin/brokers/${t.id}`} className="block">
                 <div className="flex items-center justify-between gap-2"><span className="font-medium">{t.name}</span><Badge tone={TENANT_TONE[t.status]}>{t.status}</Badge></div>
-                <p className="text-[12.5px] text-muted">{t.contact_email} · {t.clients}/{t.max_clients} clients · publishing {t.publishing_mode}</p>
+                <p className="text-[12.5px] text-muted">{t.contact_email}, {t.clients} of {t.max_clients} clients, publishing {t.publishing_mode === "disabled" ? "off" : t.publishing_mode}</p>
               </Card>
             ))}
           </div>
           <div className="hidden lg:block">
             <Table rows={data} onRowClick={(t) => router.push(`/admin/brokers/${t.id}`)} columns={[
-              { key: "n", label: "Sub-broker", render: (t) => <div><div className="font-medium">{t.name}</div><div className="text-[12px] text-muted">{t.contact_email}</div></div> },
-              { key: "s", label: "Status", render: (t) => <Badge tone={TENANT_TONE[t.status]}>{t.status}</Badge> },
-              { key: "p", label: "Publishing", render: (t) => <Badge tone={MODE_TONE[t.publishing_mode]}>{t.publishing_mode}</Badge> },
-              { key: "v", label: "Registration", render: (t) => t.verified_publisher ? <Badge tone="buy">Verified</Badge> : <span className="text-faint">Not verified</span> },
+              { key: "n", label: "AP", render: (t) => <Link href={`/admin/brokers/${t.id}`} className="block"><span className="block font-medium">{t.name}</span><span className="block text-[12px] text-muted">{t.contact_email}</span></Link> },
+              { key: "s", label: "Workspace", render: (t) => <Badge tone={TENANT_TONE[t.status]}>{t.status}</Badge> },
+              { key: "v", label: "Documents", render: (t) => (t.verified ? <Badge tone="buy">Verified</Badge> : <span className="text-muted">Not complete</span>) },
+              { key: "p", label: "Publishing", render: (t) => <Badge tone={MODE_TONE[t.publishing_mode]}>{t.publishing_mode === "disabled" ? "off" : t.publishing_mode}</Badge> },
               { key: "c", label: "Clients", render: (t) => <span className="num">{t.clients} / {t.max_clients}</span> },
               { key: "d", label: "Applied", render: (t) => fmtDate(t.created_at) },
             ]} />
@@ -59,5 +57,5 @@ function Inner() {
 }
 
 export default function BrokersPage() {
-  return <AppShell roles={["admin"]} wide><Inner /></AppShell>;
+  return <AppShell><Inner /></AppShell>;
 }

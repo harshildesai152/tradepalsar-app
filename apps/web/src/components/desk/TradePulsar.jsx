@@ -4,7 +4,7 @@
  * TRADE PULSAR: AP app, client app and verification review                v8
  * ------------------------------------------------------------------
  *  <TradePulsar />                                  demo, saved in this browser only
- *  <TradePulsar app="ap" | "client" | "review" user backend feed onSignOut />   real accounts
+ *  <TradePulsar app="ap" | "client" | "review" user backend feed start parts onSignOut />   real accounts
  *
  *  Sections: 1 icons · 2 market calendar · 3 instruments · 4 price engine
  *            5 rules + store · 6 shared UI · 7 AP app · 8 client app · 9 reviewer · 10 root · 11 styles
@@ -17,6 +17,9 @@
  *    Use only a licensed provider whose contract allows showing prices to your clients.
  *    Without a feed the AP records entry, targets and stop loss, and the app says so.
  *
+ *  user = { id, name, owner, mayPublish, choices }: `choices` are small display settings, kept with backend.keepChoice(name, value).
+ *  start = { page, tradeId, channelId, clientId }: where a notification or a link leads.
+ *  parts = { Security, Team, InviteByEmail, Support, Push }: screens that need a real account, see Account.jsx.
  *  backend.isConnected() / watchConnection(fn) are optional: they drive the "Updates may be late" sign.
  *  load() and later updates may carry `market`: { instruments, holidays, openDays }, see configureMarket().
  *
@@ -68,6 +71,7 @@ const ICONS = {
   chevron: [["path",{"d":"m6 9 6 6 6-6"}]],
   edit: [["path",{"d":"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"}],["path",{"d":"m15 5 4 4"}]],
   upload: [["path",{"d":"M12 3v12"}],["path",{"d":"m17 8-5-5-5 5"}],["path",{"d":"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"}]],
+  download: [["path",{"d":"M12 15V3"}],["path",{"d":"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"}],["path",{"d":"m7 10 5 5 5-5"}]],
   flag: [["path",{"d":"M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"}]],
 };
 /* ================= 2. MARKET CALENDAR ================= */
@@ -174,8 +178,8 @@ const nextTradingDay = (midnight) => {
   while (!isTradingDay(d)) d += DAY;
   return d;
 };
-const fmtDay = (ms) => { const k = istDate(ms); return `${k.slice(8)} ${MONTHS[Number(k.slice(5, 7)) - 1]}`; };
-const fmtWhen = (ms) => (istDate(ms) === istDate(marketNow()) ? fmtTime(ms) : `${fmtDay(ms)}, ${fmtTime(ms)}`);
+export const fmtDay = (ms) => { const k = istDate(ms); return `${k.slice(8)} ${MONTHS[Number(k.slice(5, 7)) - 1]}`; };
+export const fmtWhen = (ms) => (istDate(ms) === istDate(marketNow()) ? fmtTime(ms) : `${fmtDay(ms)}, ${fmtTime(ms)}`);
 const fmtSeconds = (ms) => new Date(ms).toLocaleTimeString("en-IN", { hour12: false, timeZone: "Asia/Kolkata" });
 
 /* ================= 3. INSTRUMENTS ================= */
@@ -933,14 +937,14 @@ const clientView = (s, clientId) => {
 
 /* ================= 6. SHARED UI ================= */
 
-const Icon = ({ name, size = "1em" }) => (
+export const Icon = ({ name, size = "1em" }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {ICONS[name].map(([tag, attr], i) => React.createElement(tag, { key: i, ...attr }))}
   </svg>
 );
 
 const AppContext = createContext(null);
-const useApp = () => useContext(AppContext);
+export const useApp = () => useContext(AppContext);
 
 function useMinute() {
   const [t, setT] = useState(marketNow);
@@ -954,12 +958,12 @@ function useMinute() {
 const TONES = [["#E8F1FF", "#0754C4"], ["#E7F7EF", "#0B7F58"], ["#FFF1E6", "#B45309"], ["#F3EDFF", "#5B3FD1"], ["#FFEDEF", "#C2353A"], ["#E6F7FA", "#0E7490"], ["#EEF2F6", "#334155"]];
 const toneOf = (text) => TONES[[...text].reduce((a, c) => a + c.charCodeAt(0), 0) % TONES.length];
 const initials = (name) => name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
-function Avatar({ text, icon, round }) {
+export function Avatar({ text, icon, round }) {
   const [bg, fg] = toneOf(text);
   return <span className={`tp-av ${round ? "round" : ""}`} style={{ background: bg, color: fg }} aria-hidden="true">{icon ? <Icon name={icon} /> : round ? initials(text) : text.slice(0, 2)}</span>;
 }
 
-const Badge = ({ cls = "muted", icon, children }) => <span className={`tp-badge ${cls}`}>{icon && <Icon name={icon} />}{children}</span>;
+export const Badge = ({ cls = "muted", icon, children }) => <span className={`tp-badge ${cls}`}>{icon && <Icon name={icon} />}{children}</span>;
 /** Label and colour of a trade. A stop loss moved past the entry price ends the trade in profit, so it is not shown as a loss. */
 const statusOf = (t) => {
   const kept = t.status === "SL" ? (t.sl - t.entry) * dirOf(t) : -1;
@@ -968,10 +972,10 @@ const statusOf = (t) => {
 };
 const StatusBadge = ({ t }) => { const { label, cls, icon } = statusOf(t); return <Badge cls={cls} icon={icon}>{label}</Badge>; };
 const Empty = ({ icon = "inbox0", title, children }) => <div className="tp-empty"><span><Icon name={icon} /></span><h3>{title}</h3>{children && <p>{children}</p>}</div>;
-const Card = ({ title, action, children, className = "" }) => (
+export const Card = ({ title, action, children, className = "" }) => (
   <section className={`tp-card ${className}`}>{title && <header><h2>{title}</h2>{action}</header>}{children}</section>
 );
-const Field = ({ label, hint, children }) => <label className="tp-field"><span>{label}{hint && <small>{hint}</small>}</span>{children}</label>;
+export const Field = ({ label, hint, children }) => <label className="tp-field"><span>{label}{hint && <small>{hint}</small>}</span>{children}</label>;
 const Segmented = ({ value, options, onChange, label }) => (
   <div className="tp-seg" role="group" aria-label={label}>
     {options.map(([id, text, cls]) => <button key={id} type="button" aria-pressed={value === id} className={value === id ? `on ${cls || ""}` : ""} onClick={() => onChange(id)}>{text}</button>)}
@@ -985,24 +989,27 @@ const SearchBox = ({ value, onChange, placeholder, autoFocus }) => (
     {value && <button onClick={() => onChange("")} aria-label="Clear search"><Icon name="x" /></button>}</div>
 );
 
-/** A small choice kept on this device. Where storage is blocked, it lasts until the page is closed. */
+/** A small display choice, such as a hidden list. A real account keeps it on the server, so it is the same on every device. */
 const kept = {};
 function useKept(name, first) {
-  const key = `tradepulsar:${name}`;
+  const { backend, user } = useApp();
+  const key = `tradepulsar:${backend ? `${user.id}:` : ""}${name}`;
   const [value, setValue] = useState(() => {
     if (key in kept) return kept[key];
+    if (backend) return user.choices?.[name] ?? first;
     try { return JSON.parse(localStorage.getItem(key)) ?? first; } catch { return first; }
   });
   const save = (v) => {
     kept[key] = v;
     setValue(v);
-    try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* storage blocked */ }
+    if (backend) backend.keepChoice(name, v);
+    else try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* storage blocked */ }
   };
   return [value, save];
 }
 
 /** Second tap confirms; it resets itself after a few seconds. The question lies over the button, so nothing on the page moves. */
-function ConfirmButton({ children, confirm, onConfirm, className = "", ...rest }) {
+export function ConfirmButton({ children, confirm, onConfirm, className = "", ...rest }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return undefined;
@@ -1058,7 +1065,7 @@ const scrollParent = (el) => {
   return null;
 };
 
-function Modal({ title, onClose, children, footer }) {
+export function Modal({ title, onClose, children, footer }) {
   const box = useRef(null);
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; });
@@ -1207,7 +1214,7 @@ const TradeCard = React.memo(function TradeCard({ t, channelNames, forAp, childr
   const tags = channelNames?.length > 0;
   const updates = t.history.length > 0 && <button className="tp-btn quiet" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="history" /> {open ? "Hide updates" : plural(t.history.length, "update")}</button>;
   return (
-    <article className={`tp-trade ${statusOf(t).cls}`}>
+    <article id={`trade-${t.id}`} className={`tp-trade ${statusOf(t).cls}`}>
       <header>
         <Avatar text={t.symbol} />
         <div className="ttl">
@@ -1224,6 +1231,20 @@ const TradeCard = React.memo(function TradeCard({ t, channelNames, forAp, childr
     </article>
   );
 });
+
+/** Brings one trade into view and marks it for a moment, after a tap on a notification or on a dashboard line. */
+function useShowTrade({ tradeId, at }) {
+  useEffect(() => {
+    if (!tradeId) return undefined;
+    const card = document.getElementById(`trade-${tradeId}`);
+    if (!card) return undefined;
+    card.scrollIntoView({ block: "center" });
+    card.setAttribute("data-marked", "");
+    const clear = () => card.removeAttribute("data-marked");
+    const id = setTimeout(clear, 2600);
+    return () => { clearTimeout(id); clear(); };
+  }, [tradeId, at]);
+}
 
 /** One line per trade for the dashboards. The full card is one tap away. */
 function TradeRow({ t, onOpen }) {
@@ -1244,9 +1265,9 @@ function TradeRow({ t, onOpen }) {
 const TradeRows = ({ trades, onOpen, empty, onShowLog }) => (
   <Card title="Live trades" action={<div className="tp-acts">
     {onShowLog && <button className="tp-btn quiet" onClick={onShowLog}><Icon name="history" /> Show activity</button>}
-    {trades.length > 0 && <button className="tp-btn quiet" onClick={onOpen}>See all {trades.length}</button>}
+    {trades.length > 0 && <button className="tp-btn quiet" onClick={() => onOpen()}>See all {trades.length}</button>}
   </div>}>
-    {trades.length === 0 ? empty : <ul className="tp-rows">{trades.slice(0, 5).map((t) => <TradeRow key={t.id} t={t} onOpen={onOpen} />)}</ul>}
+    {trades.length === 0 ? empty : <ul className="tp-rows">{trades.slice(0, 5).map((t) => <TradeRow key={t.id} t={t} onOpen={() => onOpen(t)} />)}</ul>}
   </Card>
 );
 
@@ -1548,19 +1569,17 @@ function PushOptions() {
     setPrefs(next);
     try { await backend.setPrefs(next); } catch { setPrefs(prefs); toast("Setting not saved. Try again.", "error"); }
   };
-  return [["push_messages", "Chat messages"], ["push_announcements", "Announcements"], ["show_details_in_push", "Show details on the lock screen"]].map(([k, label]) => (
-    <label key={k} className="tp-switch"><span>{label}</span><input type="checkbox" role="switch" checked={Boolean(prefs[k])} onChange={() => flip(k)} /></label>
+  const options = [["push_messages", "Chat messages"], ["push_announcements", "Announcements"], ["show_details_in_push", "Show details on the lock screen"]];
+  if (prefs.email_available) options.push(["email_updates", "Emails about my account", "Approvals, complaints and answers. Never trades."]);
+  return options.map(([k, label, note]) => (
+    <label key={k} className="tp-switch"><span>{label}{note && <small>{note}</small>}</span><input type="checkbox" role="switch" checked={Boolean(prefs[k])} onChange={() => flip(k)} /></label>
   ));
 }
 
-const NOTICE_ICONS = { trade: "active", channel: "channels", reply: "inbox", client: "user", verify: "shield", complaint: "alert" };
+const NOTICE_ICONS = { trade: "active", channel: "channels", reply: "inbox", client: "user", verify: "shield", complaint: "alert", platform: "megaphone" };
 function Notifications({ notices, onOpen, muted = [], muteOptions }) {
-  const { act, backend, toast } = useApp();
+  const { act, backend, parts } = useApp();
   const unread = notices.filter((n) => !n.read).length;
-  const enablePush = async () => {
-    try { await backend.enablePush(); toast("Push notifications are on for this device."); }
-    catch { toast("Push was not turned on. Allow notifications in your browser settings.", "error"); }
-  };
   return (
     <div className="tp-cols">
       <Card title="Notifications" action={unread > 0 && <button className="tp-btn quiet" onClick={() => act({ type: "notice.read" })}><Icon name="checks" /> Mark all read</button>}>
@@ -1578,9 +1597,7 @@ function Notifications({ notices, onOpen, muted = [], muteOptions }) {
         {backend ? <PushOptions /> : muteOptions.map(([k, label]) => (
           <label key={k} className="tp-switch"><span>{label}</span><input type="checkbox" role="switch" checked={!muted.includes(k)} onChange={() => act({ type: "settings.mute", kind: k })} /></label>
         ))}
-        {backend?.enablePush
-          ? <button className="tp-btn" onClick={enablePush}><Icon name="bell" /> Turn on push on this device</button>
-          : <p className="tp-note">Push needs the server. It is not connected in the demo.</p>}
+        {parts.Push ? <parts.Push /> : <p className="tp-note">Push needs the server. It is not connected in the demo.</p>}
       </Card>
     </div>
   );
@@ -1726,7 +1743,7 @@ const startChannels = (channels) => TRADE_CATEGORIES.flatMap((category) => {
 });
 
 function PublishTrade({ view, draft, go }) {
-  const { act, toast, now, watch, manual } = useApp();
+  const { act, toast, now, watch, manual, user } = useApp();
   const { ap, channels } = view;
   const market = useContext(MarketContext);
   const allowed = TRADE_CATEGORIES.filter((c) => can(ap, c, now));
@@ -1952,9 +1969,10 @@ function ManualTradeActions({ t, onModify }) {
 }
 
 function ApTradeActions({ t, onModify, onEditDraft }) {
-  const { act, manual } = useApp();
+  const { act, manual, user } = useApp();
   const { q, live } = useQuote(t);
   const price = live ? q?.ltp : null;
+  if (user?.mayPublish === false) return null; // the owner decides who in the team may; the server checks it too
   if (t.status === "DRAFT") return <><button className="tp-btn primary" onClick={() => onEditDraft(t)}><Icon name="edit" /> Open draft</button><ConfirmButton className="danger" confirm="Tap again to delete" onConfirm={() => act({ type: "trade.discard", id: t.id })}>Delete</ConfirmButton></>;
   if (manual && isLiveTrade(t)) return <ManualTradeActions t={t} onModify={onModify} />;
   if (t.status === "PUBLISHED") return <><button className="tp-btn" onClick={() => onModify(t)}><Icon name="edit" /> Change levels</button><ConfirmButton className="danger" confirm="Tap again to cancel" onConfirm={() => act({ type: "trade.cancel", id: t.id })}><Icon name="ban" /> Cancel</ConfirmButton></>;
@@ -2094,7 +2112,7 @@ function Inbox({ view, tradeMap, initial }) {
 }
 
 function MyClients({ view, go }) {
-  const { act, toast, now, backend } = useApp();
+  const { act, toast, now, backend, parts } = useApp();
   const [q, setQ] = useState("");
   const [f, setF] = useState(() => (view.clients.some((c) => c.status === "pending") ? "pending" : "active"));
   const [edit, setEdit] = useState(null);
@@ -2111,13 +2129,14 @@ function MyClients({ view, go }) {
         {verified ? <div className="tp-invite"><code>{view.ap.inviteCode}</code><button className="tp-btn" onClick={() => copy(view.ap.inviteCode)}><Icon name="copy" /> Copy code</button>{backend && <button className="tp-btn" onClick={() => copy(link)}><Icon name="copy" /> Copy link</button>}
           <ConfirmButton confirm="Old code will stop working" onConfirm={() => act({ type: "invite.new" })}><Icon name="reset" /> New code</ConfirmButton></div>
           : <p className="tp-note">You can invite clients after your verification is approved.</p>}
+        {verified && parts.InviteByEmail && <parts.InviteByEmail channels={view.channels.filter((c) => !c.archived)} />}
       </Card>
       <div className="tp-bar"><Filters value={f} onChange={setF} options={[["active", "Connected", of("active").length], ...(backend ? [["pending", "Waiting for approval", of("pending").length]] : []), ["removed", "Removed", of("removed").length]]} /><SearchBox value={q} onChange={setQ} placeholder="Search clients" /></div>
       <Card>
         {shown.length === 0 ? <Empty icon="clients" title="No clients here">Share your invitation code to connect clients.</Empty> : (
           <ul className="tp-people">
             {shown.map((c) => (
-              <li key={c.id}><Avatar text={c.name} round /><div className="tx"><b>{c.name}</b><small>{c.status === "pending" ? `${c.email}, asked ${fmtWhen(c.joinedAt)}` : `Joined ${fmtDay(c.joinedAt)}, last seen ${fmtWhen(c.lastSeen)}`}</small><small>{channelsOf(c).map((x) => x.name).join(", ") || "No channels yet"}</small></div>
+              <li key={c.id}><Avatar text={c.name} round /><div className="tx"><b>{c.name}</b><small>{c.status === "pending" ? `${c.email}${c.emailVerified ? " (confirmed)" : " (not confirmed yet)"}, asked ${fmtWhen(c.joinedAt)}` : `Joined ${fmtDay(c.joinedAt)}, last seen ${fmtWhen(c.lastSeen)}`}</small><small>{channelsOf(c).map((x) => x.name).join(", ") || "No channels yet"}</small></div>
                 {c.status === "active" && <><button className="tp-btn" onClick={() => setEdit(c.id)}>Channels</button><button className="tp-btn" onClick={() => go("inbox", { clientId: c.id })}>Message</button></>}
                 {c.status === "pending" ? <button className="tp-btn primary" onClick={async () => { if (await act({ type: "client.approve", id: c.id })) toast(`${c.name} is connected. Give channel access next.`); }}>Approve</button> : <ConfirmButton className={c.status === "active" ? "danger" : ""} confirm="Tap again" onConfirm={() => act({ type: "client.status", id: c.id })}>{c.status === "active" ? "Remove" : "Restore"}</ConfirmButton>}</li>
             ))}
@@ -2218,8 +2237,9 @@ function Complaints({ items, onReply }) {
 }
 
 function Compliance({ view, initialTab = "checks" }) {
-  const { act, now } = useApp();
+  const { act, now, user } = useApp();
   const { ap } = view;
+  const owner = user?.owner !== false;
   const [tab, setTab] = useState(initialTab);
   const [step, setStep] = useState(null);
   const [edit, setEdit] = useState(false);
@@ -2236,11 +2256,11 @@ function Compliance({ view, initialTab = "checks" }) {
                 const st = stepState(ap, s, now);
                 const c = ap.checks[s];
                 return <li key={s}><div className="tx"><b>{STEPS[s].label}</b><small>{c ? `${c.value}, ${c.docName}` : "Not sent yet"}{st === "approved" && `, valid till ${fmtDay(c.validTill)} ${istDate(c.validTill).slice(0, 4)}`}</small>{c?.note && <small className={st === "rejected" ? "neg" : ""}>{c.note}</small>}</div>
-                  <Badge cls={CHECK_TEXT[st][0]}>{CHECK_TEXT[st][1]}</Badge>{["missing", "rejected", "expired"].includes(st) && <button className="tp-btn" onClick={() => setStep(s)}><Icon name="upload" /> Send</button>}</li>;
+                  <Badge cls={CHECK_TEXT[st][0]}>{CHECK_TEXT[st][1]}</Badge>{owner && ["missing", "rejected", "expired"].includes(st) && <button className="tp-btn" onClick={() => setStep(s)}><Icon name="upload" /> Send</button>}</li>;
               })}
             </ul>
           </Card>
-          <Card title="Registration" action={<button className="tp-btn quiet" onClick={() => setEdit(true)}><Icon name="edit" /> Edit</button>}>
+          <Card title="Registration" action={owner && <button className="tp-btn quiet" onClick={() => setEdit(true)}><Icon name="edit" /> Edit</button>}>
             <dl className="tp-details"><div><dt>Name</dt><dd>{ap.name}</dd></div><div><dt>Broker</dt><dd>{ap.broker || "—"}</dd></div><div><dt>AP registration</dt><dd>{ap.regNo || "—"}</dd></div><div><dt>Registered as</dt><dd>{ap.kinds.map((k) => KINDS[k].label).join(", ")}</dd></div><div><dt>Segments</dt><dd>{ap.segments.map((k) => SEGMENT_NAMES[k]).join(", ") || "—"}</dd></div></dl>
           </Card>
         </div>
@@ -2260,13 +2280,24 @@ function Compliance({ view, initialTab = "checks" }) {
   );
 }
 
+/** Where a notification or a link leads in the AP app. `n` has a page, a trade, a channel or a client. */
+const AP_PAGES = { account: "settings", complaints: "compliance", messages: "inbox" };
+const apRoute = (n, trades) => {
+  if (n.page) return { page: AP_PAGES[n.page] || n.page, tab: n.page === "complaints" ? "complaints" : undefined };
+  if (n.tradeId) return { page: trades.some((t) => t.id === n.tradeId && isDone(t)) ? "history" : "active", tradeId: n.tradeId };
+  if (n.clientId) return { page: "inbox", clientId: n.clientId };
+  if (n.channelId) return { page: "channels", channelId: n.channelId };
+  if (n.type === "complaint") return { page: "compliance", tab: "complaints" };
+  return { page: { verify: "compliance", client: "clients", platform: "alerts" }[n.type] || "home" };
+};
+
 function ApApp({ state, apId }) {
-  const { now } = useApp();
+  const { now, start, parts, user } = useApp();
   const view = useMemo(() => apView(state, apId), [state, apId]);
   const tradeMap = useMemo(() => new Map(view.trades.map((t) => [t.id, t])), [view.trades]);
-  const { startPage } = useApp();
-  const [route, setRoute] = useState({ page: startPage || "home" });
-  const go = useCallback((page, params = {}) => setRoute({ page, ...params }), []);
+  const [route, setRoute] = useState(() => apRoute(start || {}, view.trades));
+  const go = useCallback((page, params = {}) => setRoute({ page, at: Date.now(), ...params }), []);
+  useShowTrade(route);
   const [showLog, setShowLog] = useKept("ap:activity", true);
   const { ap } = view;
   if (!ap) return <Empty icon="lock" title="No AP account found" />;
@@ -2282,14 +2313,11 @@ function ApApp({ state, apId }) {
     { id: "analytics", label: "Analytics", icon: "analytics" }, { id: "compliance", label: "Compliance", icon: "shield", count: view.grievances.filter((g) => g.status === "open").length }, { id: "settings", label: "Settings", icon: "settings" },
   ];
   const names = (t) => t.channelIds.map((id) => view.channels.find((c) => c.id === id)?.name).filter(Boolean);
-  const openNotice = (n) => {
-    const to = { verify: "compliance", complaint: "compliance", client: "clients" }[n.type] || (n.clientId ? "inbox" : n.channelId ? "channels" : n.tradeId && live.some((t) => t.id === n.tradeId) ? "active" : "history");
-    go(to, { clientId: n.clientId, channelId: n.channelId, tab: n.type === "complaint" ? "complaints" : undefined });
-  };
-  const { page } = route;
+  const openNotice = (n) => { const to = apRoute(n, view.trades); go(to.page, to); };
+  const page = nav.some((n) => n.id === route.page) ? route.page : "home";
   return (
     <Shell brand="Authorised Person" manualNote="Live prices are not connected. Record entry, targets and stop loss yourself in Active Trades." nav={nav} page={page} setPage={go} bell={alerts} now={now}
-      footer={<div className="tp-me"><Avatar text={ap.name} round /><div><b>{ap.name}</b><small className={verified ? "pos" : "neg"}>{verified ? "Verified" : "Not verified"}</small></div></div>}>
+      footer={<div className="tp-me"><Avatar text={ap.name} round /><div><b>{ap.name}</b><small className={verified ? "pos" : "neg"}>{user?.owner === false ? user.name : verified ? "Verified" : "Not verified"}</small></div></div>}>
       {page === "home" && (
         <>
           {!verified && <div className="tp-callout"><Icon name="shield" /><div><b>Finish your verification</b><p>Channels, clients and trades open after a reviewer approves your documents.</p></div><button className="tp-btn primary" onClick={() => go("compliance")}>Continue</button></div>}
@@ -2300,12 +2328,13 @@ function ApApp({ state, apId }) {
             <Tile tone="grey" icon="channels" label="Channels" value={view.channels.filter((c) => !c.archived).length} note="Private to your clients" onClick={() => go("channels")} />
           </div>
           <div className={showLog ? "tp-cols" : "tp-cols full"}>
-            <TradeRows trades={live} onOpen={() => go("active")} onShowLog={showLog ? null : () => setShowLog(true)} empty={<Empty icon="active" title="No live trades"><button className="tp-btn primary" onClick={() => go("publish")}>Publish a trade</button></Empty>} />
+            <TradeRows trades={live} onOpen={(t) => go("active", { tradeId: t?.id })} onShowLog={showLog ? null : () => setShowLog(true)} empty={<Empty icon="active" title="No live trades"><button className="tp-btn primary" onClick={() => go("publish")}>Publish a trade</button></Empty>} />
             {showLog && <LogCard title="Latest activity" onHide={() => setShowLog(false)} items={view.audit.slice(0, 6).map((x) => ({ key: x.id, at: x.at, title: headline(x.text) }))} />}
           </div>
         </>
       )}
-      {page === "publish" && <PublishTrade key={route.draftId || "new"} view={view} go={go} draft={view.trades.find((t) => t.id === route.draftId && t.status === "DRAFT")} />}
+      {page === "publish" && user?.mayPublish === false && <p className="tp-banner"><Icon name="lock" /> Only people the owner allows can publish trades. Ask {ap.name} to allow it under Settings, Team.</p>}
+      {page === "publish" && user?.mayPublish !== false && <PublishTrade key={route.draftId || "new"} view={view} go={go} draft={view.trades.find((t) => t.id === route.draftId && t.status === "DRAFT")} />}
       {page === "active" && <ActiveTrades key={route.tab || "LIVE"} view={view} go={go} initialTab={route.tab} />}
       {page === "channels" && <ApChannels key={route.channelId || "all"} view={view} tradeMap={tradeMap} initial={route.channelId} />}
       {page === "inbox" && <Inbox key={route.clientId || "all"} view={view} tradeMap={tradeMap} initial={route.clientId} />}
@@ -2315,8 +2344,10 @@ function ApApp({ state, apId }) {
       {page === "alerts" && <Notifications notices={view.notices} muted={ap.muted} onOpen={openNotice} muteOptions={[["reply", "Client messages"], ["channel", "Posts in channels"], ["client", "New clients"]]} />}
       {page === "analytics" && <Analytics view={view} />}
       {page === "compliance" && <Compliance key={route.tab || "checks"} view={view} initialTab={route.tab} />}
-      {page === "settings" && <Card title="Account"><dl className="tp-details"><div><dt>Name</dt><dd>{ap.name}</dd></div><div><dt>Broker</dt><dd>{ap.broker || "—"}</dd></div><div><dt>Invitation code</dt><dd>{verified ? ap.inviteCode : "After verification"}</dd></div><div><dt>Records</dt><dd>Messages, trades and activity are kept. They can&apos;t be deleted from the app.</dd></div></dl>
-        <div className="tp-foot start"><button className="tp-btn" onClick={() => go("compliance")}>Registration details</button><button className="tp-btn" onClick={() => go("alerts")}>Notification settings</button></div></Card>}
+      {page === "settings" && <div className={parts.Team ? "tp-cols even" : "tp-cols full"}><div className="tp-stack"><Card title="Workspace"><dl className="tp-details"><div><dt>Name</dt><dd>{ap.name}</dd></div><div><dt>Broker</dt><dd>{ap.broker || "—"}</dd></div><div><dt>Invitation code</dt><dd>{verified ? ap.inviteCode : "After verification"}</dd></div><div><dt>Records</dt><dd>Messages, trades and activity are kept. They can&apos;t be deleted from the app.</dd></div></dl>
+        <div className="tp-foot start"><button className="tp-btn" onClick={() => go("compliance")}>Registration details</button><button className="tp-btn" onClick={() => go("alerts")}>Notification settings</button></div></Card>
+        {parts.Security && <parts.Security />}</div>
+        {parts.Team && <div className="tp-stack"><parts.Team /><parts.Support /></div>}</div>}
     </Shell>
   );
 }
@@ -2385,12 +2416,13 @@ function PersonalChat({ view, tradeMap, topic, onTopicClear }) {
 }
 
 function ClientAccount({ view }) {
-  const { act, toast } = useApp();
+  const { act, toast, parts } = useApp();
   const [f, setF] = useState({ subject: "", text: "" });
   const raise = async () => { if (await act({ type: "grievance.raise", ...f })) { toast("Complaint sent"); setF({ subject: "", text: "" }); } };
   return (
     <div className="tp-cols even">
-      <Card title="My account"><dl className="tp-details"><div><dt>Name</dt><dd>{view.me.name}</dd></div><div><dt>Connected since</dt><dd>{fmtDay(view.me.joinedAt)}</dd></div>{view.me.consents.map((c) => <div key={c.at}><dt>Accepted {fmtWhen(c.at)}</dt><dd>{c.text}</dd></div>)}</dl></Card>
+      <div className="tp-stack"><Card title="My account"><dl className="tp-details"><div><dt>Name</dt><dd>{view.me.name}</dd></div><div><dt>Connected since</dt><dd>{fmtDay(view.me.joinedAt)}</dd></div>{view.me.consents.map((c) => <div key={`${c.at}${c.text}`}><dt>Accepted {fmtWhen(c.at)}</dt><dd>{c.text}</dd></div>)}</dl></Card>
+        {parts.Security && <parts.Security />}</div>
       <Card title="Raise a complaint">
         <Field label="Subject"><input value={f.subject} maxLength={80} onChange={(ev) => setF({ ...f, subject: ev.target.value })} /></Field>
         <Field label="What happened"><textarea rows={4} maxLength={1000} value={f.text} onChange={(ev) => setF({ ...f, text: ev.target.value })} /></Field>
@@ -2402,13 +2434,23 @@ function ClientAccount({ view }) {
   );
 }
 
+/** The same as apRoute() for the client app */
+const CLIENT_PAGES = { messages: "chat", complaints: "account", settings: "account" };
+const clientRoute = (n, trades) => {
+  if (n.page) return { page: CLIENT_PAGES[n.page] || n.page };
+  if (n.tradeId) return { page: trades.some((t) => t.id === n.tradeId && isDone(t)) ? "history" : "trades", tradeId: n.tradeId };
+  if (n.clientId) return { page: "chat" };
+  if (n.channelId) return { page: "channels", channelId: n.channelId };
+  return { page: { reply: "account", platform: "alerts" }[n.type] || "home" };
+};
+
 function ClientApp({ state, clientId }) {
-  const { act, now, manual } = useApp();
+  const { act, now, manual, start } = useApp();
   const view = useMemo(() => clientView(state, clientId), [state, clientId]);
   const tradeMap = useMemo(() => new Map((view?.trades || []).map((t) => [t.id, t])), [view]);
-  const { startPage } = useApp();
-  const [route, setRoute] = useState({ page: startPage || "home" });
-  const go = useCallback((page, params = {}) => setRoute({ page, ...params }), []);
+  const [route, setRoute] = useState(() => clientRoute(start || {}, view?.trades || []));
+  const go = useCallback((page, params = {}) => setRoute({ page, at: Date.now(), ...params }), []);
+  useShowTrade(route);
   const [showLog, setShowLog] = useKept("client:activity", true);
   const undelivered = (view?.messages || []).filter((m) => m.from !== clientId && !m.delivered.includes(clientId)).map((m) => m.id).join(",");
   useEffect(() => { if (undelivered) act({ type: "message.seen", field: "delivered", ids: undelivered.split(",") }, QUIET); }, [undelivered, act]);
@@ -2418,7 +2460,7 @@ function ClientApp({ state, clientId }) {
   const chUnread = unreadIn((m) => m.channelId);
   const dmUnread = unreadIn((m) => m.clientId);
   const alerts = view.notices.filter((n) => !n.read).length;
-  const ask = (t) => go("chat", { tradeId: t.id });
+  const ask = (t) => go("chat", { aboutId: t.id });
   const nav = [
     { id: "home", label: "Dashboard", short: "Home", icon: "home", quick: true }, { id: "trades", label: "Live Trades", short: "Trades", icon: "active", count: live.length, soft: true, quick: true }, { id: "channels", label: "Channels", icon: "channels", count: chUnread, quick: true },
     { id: "chat", label: "Personal Chat", short: "Chat", icon: "inbox", count: dmUnread, quick: true }, { id: "ap", label: "My AP", icon: "shield" }, { id: "market", label: "Market Watch", icon: "market" }, { id: "history", label: "Trade History", icon: "history" },
@@ -2427,7 +2469,7 @@ function ClientApp({ state, clientId }) {
   const updates = view.trades.flatMap((t) => t.history.filter((h) => h.type !== "DRAFT").map((h, i) => ({ ...h, t, key: `${t.id}${i}` }))).sort((a, b) => b.at - a.at).slice(0, 6);
   const announcements = view.messages.filter((m) => m.kind === "announcement").slice(-3).reverse();
   const askButton = (t) => <button className="tp-btn" onClick={() => ask(t)}><Icon name="reply" /> Ask</button>;
-  const { page } = route;
+  const page = nav.some((n) => n.id === route.page) ? route.page : "home";
   const done = view.trades.filter(isDone).sort((a, b) => b.closedAt - a.closedAt);
   return (
     <Shell brand="Client" manualNote="Live prices are not connected yet. Your AP records entry, targets and stop loss." nav={nav} page={page} setPage={go} bell={alerts} now={now} footer={<div className="tp-me"><Avatar text={view.me.name} round /><div><b>{view.me.name}</b><small>With {view.ap.name}</small></div></div>}>
@@ -2441,7 +2483,7 @@ function ClientApp({ state, clientId }) {
           </div>
           {announcements.length > 0 && <Card title="Announcements"><ul className="tp-list">{announcements.map((m) => <li key={m.id}><button onClick={() => go("channels", { channelId: m.channelId })}><span className="ic"><Icon name="megaphone" /></span><span className="tx"><b>{previewOf(m)}</b><small>{fmtWhen(m.at)}</small></span></button></li>)}</ul></Card>}
           <div className={showLog || done.length > 0 ? "tp-cols" : "tp-cols full"}>
-            <TradeRows trades={live} onOpen={() => go("trades")} onShowLog={showLog ? null : () => setShowLog(true)} empty={<Empty icon="active" title="No live trades right now">You will get a notification when your AP publishes one.</Empty>} />
+            <TradeRows trades={live} onOpen={(t) => go("trades", { tradeId: t?.id })} onShowLog={showLog ? null : () => setShowLog(true)} empty={<Empty icon="active" title="No live trades right now">You will get a notification when your AP publishes one.</Empty>} />
             <div className="tp-stack">
               {showLog && <LogCard title="Latest updates" onHide={() => setShowLog(false)} items={updates.map((x) => ({ key: x.key, at: x.at, title: contractLabel(x.t), text: headline(x.text) }))} />}
               {done.length > 0 && <Card title="Recently finished"><ul className="tp-people">{done.slice(0, 3).map((t) => <li key={t.id}><div className="tx"><b>{contractLabel(t)}</b><small>{fmtWhen(t.closedAt)}</small></div><StatusBadge t={t} /></li>)}</ul></Card>}
@@ -2452,12 +2494,12 @@ function ClientApp({ state, clientId }) {
       {page === "trades" && (live.length === 0 ? <Card><Empty icon="active" title="No live trades right now" /></Card> : <div className="tp-grid">{live.map((t) => <TradeCard key={t.id} t={t}>{askButton(t)}</TradeCard>)}</div>)}
       {(page === "trades" || page === "history") && <p className="tp-note">{RISK_NOTE}</p>}
       {page === "channels" && <ClientChannels key={route.channelId || "all"} view={view} tradeMap={tradeMap} initial={route.channelId} onAsk={view.me.status === "active" ? ask : null} />}
-      {page === "chat" && <PersonalChat view={view} tradeMap={tradeMap} topic={tradeMap.get(route.tradeId)} onTopicClear={() => go("chat")} />}
+      {page === "chat" && <PersonalChat view={view} tradeMap={tradeMap} topic={tradeMap.get(route.aboutId)} onTopicClear={() => go("chat")} />}
       {page === "ap" && <ApDetails ap={view.ap} />}
       {page === "market" && <MarketWatch />}
       {page === "history" && <TradeHistory trades={view.trades} />}
       {page === "alerts" && <Notifications notices={view.notices} muted={view.me.muted} muteOptions={[["channel", "Channel messages"], ["reply", "Personal replies"]]}
-        onOpen={(n) => go(n.type === "reply" ? (n.clientId ? "chat" : "account") : n.channelId ? "channels" : live.some((t) => t.id === n.tradeId) ? "trades" : "history", { channelId: n.channelId })} />}
+        onOpen={(n) => { const to = clientRoute(n, view.trades); go(to.page, to); }} />}
       {page === "account" && <ClientAccount view={view} />}
     </Shell>
   );
@@ -2483,7 +2525,7 @@ function ReviewApp({ state }) {
   const [notes, setNotes] = useState({});
   const waiting = (ap) => stepsFor(ap).filter((s) => stepState(ap, s, now) === "review");
   return (
-    <main className="tp-main solo">
+    <div className="tp-main solo">
       <header className="tp-head"><h1>Verification review</h1>{onSignOut && <button className="tp-btn" onClick={onSignOut}>Sign out</button>}</header>
       <p className="tp-note">Check each item with the broker, exchange or SEBI record before approving. Approval lasts {REVERIFY_DAYS} days, then the AP must renew.</p>
       {state.aps.length === 0 && <Card><Empty icon="shield" title="No applications yet" /></Card>}
@@ -2507,7 +2549,7 @@ function ReviewApp({ state }) {
           </ul>
         </Card>
       ))}
-    </main>
+    </div>
   );
 }
 
@@ -2615,7 +2657,7 @@ function useDemoEngine(enabled, state, market, minute, system) {
   }, [enabled, market, minute]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, demo, startPage, onSignOut }) {
+function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, demo, start, parts, onSignOut }) {
   const now = useMinute();
   const [watched, watch] = useState(null);
   const [toasts, setToasts] = useState([]);
@@ -2650,11 +2692,11 @@ function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, d
   const seen = useRef(null);
   useEffect(() => {
     const own = state.notices.filter((n) => n.to === user?.id);
-    if (seen.current?.user === user?.id) own.filter((n) => !n.read && !seen.current.ids.has(n.id)).slice(0, 2).forEach((n) => toast(n.text, "info"));
+    if (seen.current?.user === user?.id) own.filter((n) => !n.read && !seen.current.ids.has(n.id)).slice(0, 2).forEach((n) => toast(n.text.length > 140 ? `${n.text.slice(0, 137).trimEnd()}...` : n.text, "info"));
     seen.current = { user: user?.id, ids: new Set(own.map((n) => n.id)) };
   }, [state.notices, user?.id, toast]);
 
-  const context = useMemo(() => ({ act: doAct, toast, now, watch, isDemo, manual: !feed, backend, brokers, startPage, onSignOut, demoCode: state.aps[0]?.inviteCode }), [doAct, toast, now, isDemo, feed, backend, brokers, startPage, onSignOut, state.aps]);
+  const context = useMemo(() => ({ act: doAct, toast, now, watch, isDemo, manual: !feed, backend, user, brokers, start, parts, onSignOut, demoCode: state.aps[0]?.inviteCode }), [doAct, toast, now, isDemo, feed, backend, user, brokers, start, parts, onSignOut, state.aps]);
   return (
     <AppContext.Provider value={context}>
       <MarketContext.Provider value={market}>
@@ -2669,6 +2711,7 @@ function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, d
 }
 
 const DEMO_BROKERS = ["Demo Broker A", "Demo Broker B"];
+const NO_PARTS = {};
 
 function DemoRoot({ onReset }) {
   const [boot] = useState(loadDemo);
@@ -2688,7 +2731,7 @@ function DemoRoot({ onReset }) {
     return () => clearInterval(id);
   }, [state, feed]);
 
-  const user = app === "ap" ? { id: "ap-1" } : app === "client" ? { id: clientId, onJoined: setClientId } : { id: "reviewer-1" };
+  const user = useMemo(() => (app === "ap" ? { id: "ap-1" } : app === "client" ? { id: clientId, onJoined: setClientId } : { id: "reviewer-1" }), [app, clientId]);
   const bar = (
     <div className="tp-demo">
       <b>Demo data, not real prices</b>
@@ -2700,11 +2743,11 @@ function DemoRoot({ onReset }) {
       <ConfirmButton confirm="Tap again to clear" onConfirm={onReset} title="Reset"><Icon name="reset" /><span className="opt">Reset</span></ConfirmButton>
     </div>
   );
-  return <Desk app={app} state={state} user={user} act={act} system={system} feed={feed} isDemo brokers={DEMO_BROKERS} demo={bar} />;
+  return <Desk app={app} state={state} user={user} act={act} system={system} feed={feed} isDemo brokers={DEMO_BROKERS} parts={NO_PARTS} demo={bar} />;
 }
 
 const noop = () => {};
-function LiveRoot({ app, user, backend, feed, brokers, startPage, onSignOut }) {
+function LiveRoot({ app, user, backend, feed, brokers, start, parts, onSignOut }) {
   const [state, setState] = useState(null);
   const [failed, setFailed] = useState(null); // { denied?: text }
   const [attempt, setAttempt] = useState(0);
@@ -2733,7 +2776,7 @@ function LiveRoot({ app, user, backend, feed, brokers, startPage, onSignOut }) {
     );
   }
   if (!state) return <Empty icon="clock" title="Loading" />;
-  return <Desk app={app} state={state} user={user} act={act} system={noop} feed={feed} isDemo={false} backend={backend} brokers={brokers} startPage={startPage} onSignOut={onSignOut} />;
+  return <Desk app={app} state={state} user={user} act={act} system={noop} feed={feed} isDemo={false} backend={backend} brokers={brokers} start={start} parts={parts} onSignOut={onSignOut} />;
 }
 
 /** Only the demo runs a made-up market day. Set before the first render reads the clock. */
@@ -2742,7 +2785,7 @@ const useSimulatedClock = (on) => useState(() => { MARKET.simulate = on; });
 const NO_BROKERS = [];
 
 /** See the top of the file for props. Without a backend this is always the marked demo. */
-export default function TradePulsar({ app = "ap", user = null, backend = null, feed = null, brokers = NO_BROKERS, startPage = null, onSignOut = null } = {}) {
+export default function TradePulsar({ app = "ap", user = null, backend = null, feed = null, brokers = NO_BROKERS, start = null, parts = NO_PARTS, onSignOut = null } = {}) {
   const [round, setRound] = useState(0);
   useSimulatedClock(!backend);
   const reset = () => {
@@ -2753,7 +2796,7 @@ export default function TradePulsar({ app = "ap", user = null, backend = null, f
   return (
     <div className="tp-root">
       <style>{CSS}</style>
-      {backend ? <LiveRoot key={`${app}:${user?.id}`} app={app} user={user} backend={backend} feed={feed} brokers={brokers} startPage={startPage} onSignOut={onSignOut} /> : <Safe key={round} onRetry={reset}><DemoRoot onReset={reset} /></Safe>}
+      {backend ? <LiveRoot key={`${app}:${user?.id}`} app={app} user={user} backend={backend} feed={feed} brokers={brokers} start={start} parts={parts} onSignOut={onSignOut} /> : <Safe key={round} onRetry={reset}><DemoRoot onReset={reset} /></Safe>}
     </div>
   );
 }
@@ -2853,6 +2896,7 @@ const CSS = `
 /* trades */
 .tp-trade{position:relative;display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--line);border-top:4px solid #CBD4E0;border-radius:18px;background:#fff;min-width:0}
 .tp-trade.active,.tp-mini.active{border-top-color:var(--blue)} .tp-trade.pending,.tp-mini.pending{border-top-color:#D99213} .tp-trade.win,.tp-mini.win{border-top-color:var(--green)} .tp-trade.loss,.tp-mini.loss{border-top-color:var(--red)}
+.tp-trade[data-marked]{box-shadow:0 0 0 3px var(--blue-100);border-color:var(--blue)}
 .tp-trade>header{display:flex;align-items:flex-start;gap:12px} .tp-trade .ttl{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px} .tp-trade .ttl>div{display:flex;align-items:flex-start;justify-content:space-between;gap:4px 10px} .tp-trade .ttl>div+div{flex-wrap:wrap;align-items:center} .tp-trade .bd{display:flex;gap:6px} .tp-trade h3{overflow-wrap:anywhere} .tp-trade h3{font-size:15px;font-weight:800;letter-spacing:-.01em} .tp-trade>p,.tp-mini>p{font-size:13px;color:var(--ink-2);overflow-wrap:anywhere}
 .tp-fit{container-type:inline-size;width:100%}
 .tp-levels{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px} .tp-levels>div{display:flex;flex-direction:column;padding:8px 9px;border-radius:11px;background:var(--paper);min-width:0} .tp-levels span{display:flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;color:var(--ink-3);white-space:nowrap} .tp-levels b{font-size:14px;font-weight:800} .tp-levels small{font-size:11px}
@@ -2885,7 +2929,9 @@ const CSS = `
 /* lists */
 .tp-list li+li{border-top:1px solid var(--line-2)} .tp-list button{display:flex;align-items:center;gap:12px;width:100%;padding:11px 6px;border:0;background:none;text-align:left} .tp-list button:hover{background:var(--paper)} .tp-list .ic{width:36px;height:36px;flex-shrink:0;border-radius:11px;display:grid;place-items:center;font-size:17px;background:var(--paper);color:var(--ink-3)} .tp-list .tx{display:flex;flex-direction:column;min-width:0} .tp-list b{font-weight:600;overflow-wrap:anywhere} .tp-list .new b{font-weight:800} .tp-list .new .ic{background:var(--blue-wash);color:var(--blue-ink)}
 .tp-people li,.tp-checks li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 0;border-top:1px solid var(--line-2)} .tp-people li:first-child,.tp-checks li:first-child{border-top:0} .tp-people .tx,.tp-checks .tx{flex:1;min-width:180px;display:flex;flex-direction:column} .tp-people b,.tp-checks b{font-weight:700}
-.tp-invite{display:flex;flex-wrap:wrap;align-items:center;gap:8px} .tp-invite code{padding:8px 14px;border-radius:10px;background:var(--paper);font:800 16px ui-monospace,monospace;letter-spacing:.04em}
+.tp-invite{display:flex;flex-wrap:wrap;align-items:center;gap:8px} .tp-invite code.long{font-size:12.5px;letter-spacing:0;overflow-wrap:anywhere;user-select:all} .tp-invited{margin-top:8px!important} .tp-asked{margin-top:18px}
+.tp-codes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px!important;padding:14px!important;border-radius:12px;background:var(--paper);text-align:center;font:700 15px ui-monospace,monospace}
+.tp-invite code{padding:8px 14px;border-radius:10px;background:var(--paper);font:800 16px ui-monospace,monospace;letter-spacing:.04em}
 .tp-bars li{display:grid;grid-template-columns:130px 1fr 34px;align-items:center;gap:10px;padding:6px 0;font-weight:600;font-size:13px} .tp-bars i{height:9px;border-radius:5px;background:var(--line-2);overflow:hidden} .tp-bars i b{display:block;height:100%;border-radius:5px;background:#9FB0C6;transition:width .4s} .tp-bars .active{background:var(--blue)} .tp-bars .win{background:var(--green)} .tp-bars .loss{background:var(--red)} .tp-bars .pending{background:#D99213} .tp-bars strong{text-align:right;font-weight:800}
 .tp-complaint{padding:12px 0;border-top:1px solid var(--line-2)} .tp-complaint header{display:flex;justify-content:space-between;gap:10px} .tp-complaint p{margin-top:8px;overflow-wrap:anywhere} .tp-complaint p small{display:block} .tp-replybox{display:flex;flex-wrap:wrap;gap:8px;width:100%;margin-top:10px} .tp-root .tp-replybox input{flex:1 1 200px;height:38px}
 .tp-table-wrap{overflow-x:auto} .tp-table{width:100%;border-collapse:collapse} .tp-table th{padding:8px 10px;font-size:12px;font-weight:700;color:var(--ink-3);text-align:left;border-bottom:1px solid var(--line)} .tp-table td{padding:10px;border-bottom:1px solid var(--line-2)} .tp-table td small{display:block} .tp-table .r{text-align:right;white-space:nowrap}

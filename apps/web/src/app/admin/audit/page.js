@@ -8,7 +8,8 @@ import { get, qs } from "@/lib/api";
 import { fmtDateTime } from "@/lib/format";
 import { useDebounced } from "@/lib/hooks";
 
-const PREFIXES = ["", "auth.", "admin.", "signal.", "client.", "group.", "invitation.", "announcement.", "support.", "tenant.", "broker.", "team."];
+const KINDS = [["", "Everything"], ["auth.", "Sign-ins and passwords"], ["admin.", "Platform admins"], ["verification.", "Verification"], ["signal.", "Trades"], ["client.", "Clients"], ["group.", "Channels"],
+  ["invitation.", "Invitations"], ["team.", "Teams"], ["announcement.", "Announcements"], ["support.", "Questions and complaints"], ["market.", "Market data"], ["tenant.", "Workspace settings"]];
 
 function Inner() {
   const [prefix, setPrefix] = useState("");
@@ -43,12 +44,12 @@ function Inner() {
 
   return (
     <>
-      <PageHeader title="Audit log" subtitle="Append-only record of sign-ins and privileged actions. Entries can't be edited or deleted." />
+      <PageHeader title="Audit log" subtitle="Sign-ins and important actions. Entries can't be changed or deleted." />
       <div className="mb-4 grid gap-2 sm:grid-cols-[220px_1fr]">
         <Select value={prefix} onChange={(e) => { setPrefix(e.target.value); setCustom(""); }} aria-label="Action type">
-          {PREFIXES.map((p) => <option key={p} value={p}>{p ? p.replace(".", "") : "All actions"}</option>)}
+          {KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </Select>
-        <Input placeholder="Or type an action prefix, e.g. signal.cancel" value={custom} onChange={(e) => setCustom(e.target.value)} aria-label="Action prefix" />
+        <Input placeholder="Or type an action, for example signal.cancel" value={custom} onChange={(e) => setCustom(e.target.value)} aria-label="Action" />
       </div>
       {st.loading ? <LoadingList rows={5} /> : st.error ? <ErrorState error={st.error} onRetry={load} /> : !rows.length ? (
         <Card><EmptyState icon={ShieldCheck} title="No entries" /></Card>
@@ -77,5 +78,5 @@ function Inner() {
 }
 
 export default function AuditPage() {
-  return <AppShell roles={["admin"]} wide><Inner /></AppShell>;
+  return <AppShell><Inner /></AppShell>;
 }

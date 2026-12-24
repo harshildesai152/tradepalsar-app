@@ -2,7 +2,8 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { get, post, refreshSession, setAccessToken } from "./api";
+import { get, onTokenChange, post, refreshSession, setAccessToken } from "./api";
+import { forgetDevice } from "./push";
 
 const AuthCtx = createContext(null);
 
@@ -16,28 +17,56 @@ export function homeFor(me) {
   return "/pending";
 }
 
+/** Tabs of one browser share the session: signing out in one signs out all of them. */
+const tabs = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("tp-session");
+
 export function AuthProvider({ children }) {
   const [me, setMe] = useState(null);
   const [ready, setReady] = useState(false);
+  const [unreachable, setUnreachable] = useState(false);
 
+  /** Who is signed in, or null. Throws when the server can't be reached. */
   const loadMe = useCallback(async () => {
     try {
       const data = await get("/api/auth/me");
       setMe(data);
       return data;
-    } catch {
+    } catch (e) {
+      if (e.status !== 401) throw e;
       setMe(null);
       return null;
     }
   }, []);
 
   useEffect(() => {
-    (async () => {
-      const token = await refreshSession();
-      if (token) await loadMe();
-      setReady(true);
-    })();
+    let stopped = false;
+    let timer;
+    let wait = 2000;
+    const start = async () => {
+      try {
+        if (await refreshSession()) await loadMe();
+        if (stopped) return;
+        setUnreachable(false);
+        setReady(true);
+      } catch {
+        if (stopped) return;
+        setUnreachable(true);
+        timer = setTimeout(start, wait);
+        wait = Math.min(wait * 1.5, 15000);
+      }
+    };
+    start();
+    return () => { stopped = true; clearTimeout(timer); };
   }, [loadMe]);
+
+  // The session ended while a page was open (signed out in another tab, password changed, account paused):
+  // show nothing of it any more. The pages send everyone without `me` to the sign-in page.
+  useEffect(() => {
+    const off = onTokenChange((token) => { if (!token) setMe(null); });
+    const ended = () => setAccessToken(null);
+    tabs?.addEventListener("message", ended);
+    return () => { off(); tabs?.removeEventListener("message", ended); };
+  }, []);
 
   const acceptTokens = useCallback(
     async (data) => {
@@ -48,16 +77,17 @@ export function AuthProvider({ children }) {
   );
 
   const logout = useCallback(async () => {
+    await forgetDevice(); // the next person on this phone must not get this person's notifications
     try {
       await post("/api/auth/logout");
     } catch {
       /* already signed out */
     }
+    tabs?.postMessage("ended");
     setAccessToken(null);
-    setMe(null);
   }, []);
 
-  const value = useMemo(() => ({ me, ready, loadMe, acceptTokens, logout }), [me, ready, loadMe, acceptTokens, logout]);
+  const value = useMemo(() => ({ me, ready, unreachable, loadMe, acceptTokens, logout }), [me, ready, unreachable, loadMe, acceptTokens, logout]);
   return <AuthCtx.Provider value={value}>{children}</AuthCtx.Provider>;
 }
 
@@ -65,16 +95,15 @@ export function useAuth() {
   return useContext(AuthCtx);
 }
 
-/** Gate a page to roles. Redirects anyone else to their own home. */
-export function useRequireRole(kinds) {
+/** Gate a page to platform admins. Everyone else goes to their own home. */
+export function useRequireAdmin() {
   const { me, ready } = useAuth();
   const router = useRouter();
-  const open = me?.kind !== "broker" || me.tenant?.status === "active";
-  const allowed = !!me && open && kinds.includes(me.kind) && homeFor(me) !== "/mfa" && homeFor(me) !== "/pending";
+  const allowed = me?.kind === "admin" && homeFor(me) === "/admin";
   useEffect(() => {
-    if (!ready) return;
-    if (!me) router.replace("/login");
-    else if (!allowed) router.replace(homeFor(me));
+    if (!ready || allowed) return;
+    const { pathname, search } = window.location;
+    router.replace(me ? homeFor(me) : `/login?next=${encodeURIComponent(pathname + search)}`);
   }, [ready, me, allowed, router]);
   return { me, ready: ready && allowed };
 }

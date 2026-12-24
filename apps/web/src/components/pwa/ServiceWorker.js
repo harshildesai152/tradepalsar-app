@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import "@/lib/install";
 
 /** Registers /sw.js and offers a one-tap reload when a new version is waiting. */
 export default function ServiceWorker() {

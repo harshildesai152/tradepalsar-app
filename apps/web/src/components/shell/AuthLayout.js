@@ -1,3 +1,4 @@
+import Link from "next/link";
 import Logo from "./Logo";
 
 export default function AuthLayout({ title, subtitle, children, footer, wide = false }) {
@@ -15,7 +16,8 @@ export default function AuthLayout({ title, subtitle, children, footer, wide = f
         </div>
       </div>
       <p className="px-6 pb-6 text-center text-[12px] text-faint">
-        Trading involves risk. Trade Pulsar distributes information from your sub-broker and never asks for your broker password or OTP.
+        Trading involves risk. Trade Pulsar never asks for your trading password, OTP or money.{" "}
+        <Link href="/terms" className="underline underline-offset-2 hover:text-ink">Terms</Link>, <Link href="/privacy" className="underline underline-offset-2 hover:text-ink">Privacy</Link>
       </p>
     </div>
   );

@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import QRCode from "qrcode";
 import AuthLayout from "@/components/shell/AuthLayout";
-import { Alert, Button, Field, Input, Skeleton } from "@/components/ui";
+import RecoveryCodes from "@/components/shell/RecoveryCodes";
+import { Alert, Button, Checkbox, Field, Input, Skeleton } from "@/components/ui";
 import { post } from "@/lib/api";
 import { homeFor, useAuth } from "@/lib/auth";
 
@@ -14,11 +15,13 @@ export default function MfaSetupPage() {
   const [setup, setSetup] = useState(null);
   const [qr, setQr] = useState(null);
   const [code, setCode] = useState("");
+  const [codes, setCodes] = useState(null); // recovery codes, shown once
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || codes) return;
     if (!me) return router.replace("/login");
     if (!(me.mfa_required && !me.mfa_satisfied)) return router.replace(homeFor(me));
     if (me.user.mfa_enabled) return; // enrolled already: needs a fresh sign-in with a code
@@ -31,7 +34,7 @@ export default function MfaSetupPage() {
         setError(e.message);
       }
     })();
-  }, [ready, me, router]);
+  }, [ready, me, codes, router]);
 
   async function confirm(e) {
     e.preventDefault();
@@ -39,13 +42,23 @@ export default function MfaSetupPage() {
     setError(null);
     try {
       const data = await post("/api/auth/mfa/confirm", { code });
-      const who = await acceptTokens(data);
-      router.replace(homeFor(who));
+      setCodes(data.recovery_codes);
+      await acceptTokens(data);
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  if (codes) {
+    return (
+      <AuthLayout title="Save your recovery codes" subtitle="If you lose your phone, one of these codes lets you in. They are shown only now.">
+        <RecoveryCodes codes={codes} />
+        <Checkbox className="mt-5" checked={saved} onChange={(e) => setSaved(e.target.checked)} label="I saved these codes in a safe place, not only on this phone." />
+        <Button size="lg" className="mt-5 w-full" disabled={!saved || !me} onClick={() => router.replace(homeFor(me))}>Continue</Button>
+      </AuthLayout>
+    );
   }
 
   if (me?.user?.mfa_enabled) {
@@ -58,7 +71,7 @@ export default function MfaSetupPage() {
 
   return (
     <AuthLayout title="Set up two-factor authentication"
-      subtitle="Your account can publish signals or manage clients, so it needs a second sign-in step.">
+      subtitle="Your account can reach clients, so signing in needs a second step on your phone.">
       {error && <Alert tone="danger" className="mb-4">{error}</Alert>}
       <ol className="space-y-5 text-sm text-ink-2">
         <li>

@@ -2,7 +2,6 @@
 
 import { api, get, patch, post, put } from "./api";
 import { smaller } from "./image";
-import { enablePush } from "./push";
 import { isConnected, keepConnected, listen, watchConnection } from "./realtime";
 
 /**
@@ -32,7 +31,8 @@ function toInstruments({ underlyings, shares }) {
   return [...fno, ...shares.filter(([symbol]) => !done.has(symbol)).map(([symbol, name]) => ({ symbol, name, kind: "stock", exchanges: places.get(symbol), fno: null }))];
 }
 
-export function createDesk(app, myId) {
+/** onDenied: called when the server says that this account has no access any more */
+export function createDesk(app, myId, onDenied) {
   const seen = { messages: new Map(), trades: new Map(), channels: new Map(), clients: new Map(), convos: new Map(), aps: new Map() };
   const conversations = new Map(); // "c:<channel>" or "d:<client>" -> conversation id
   const publishKeys = new Map(); // same trade tapped again -> same key, so it is published once
@@ -185,7 +185,6 @@ export function createDesk(app, myId) {
     "notice.read": async (a) => { await post(a.id ? `/api/notifications/${a.id}/read` : "/api/notifications/read-all"); return read("notices"); },
   };
 
-  let prefs = null;
   const openBlob = async (path) => URL.createObjectURL(await (await api(path, { raw: true })).blob());
 
   return {
@@ -221,7 +220,7 @@ export function createDesk(app, myId) {
         } catch (e) {
           // Offline or a server hiccup: ask again, so an update is never lost. Without access there is nothing to ask for.
           if (stopped || e?.status === 401) return;
-          if (e?.status === 403) { cb({ denied: e.message }); return; }
+          if (e?.status === 403) { cb({ denied: e.message }); onDenied?.(); return; }
           want(wanted, null, 5000);
           ids.forEach((id) => convs.add(id));
         }
@@ -257,12 +256,12 @@ export function createDesk(app, myId) {
     watchConnection,
     openFile: (id) => openBlob(`/api/chat/attachments/${id}`),
     openDocument: (id) => openBlob(`/api/admin/verification/${id}/document`),
-    async getPrefs() { prefs = await get("/api/notification-preferences"); return prefs; },
+    getPrefs: () => get("/api/notification-preferences"),
     async setPrefs(next) {
-      const keys = ["push_signals", "push_signal_updates", "push_messages", "push_announcements", "show_details_in_push"];
+      const keys = ["push_signals", "push_signal_updates", "push_messages", "push_announcements", "show_details_in_push", "email_updates"];
       await put("/api/notification-preferences", Object.fromEntries(keys.map((k) => [k, Boolean(next[k])])));
     },
-    async enablePush() { await enablePush((prefs || (await this.getPrefs())).vapid_public_key); },
+    keepChoice: (name, value) => put("/api/auth/ui", { name, value }).catch(() => {}), // only a display choice: nothing is lost if it fails
   };
 }
 

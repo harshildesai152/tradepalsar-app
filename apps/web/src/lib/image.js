@@ -3,7 +3,8 @@
  * data, saves room in the database, and leaves out what the camera adds (such as the place it was taken).
  */
 export async function smaller(file, longestSide) {
-  if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size < 300e3) return file;
+  const photo = file.type === "image/jpeg"; // always copied: only a copy is free of the camera's data
+  if (!photo && !(/^image\/(png|webp)$/.test(file.type) && file.size >= 300e3)) return file;
   try {
     const picture = await createImageBitmap(file, { imageOrientation: "from-image" });
     const k = Math.min(1, longestSide / Math.max(picture.width, picture.height));
@@ -16,7 +17,7 @@ export async function smaller(file, longestSide) {
     pen.drawImage(picture, 0, 0, canvas.width, canvas.height);
     picture.close();
     const blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.85));
-    if (!blob || blob.size >= file.size) return file;
+    if (!blob || (blob.size >= file.size && !photo)) return file;
     return new File([blob], `${file.name.replace(/\.\w+$/, "") || "photo"}.jpg`, { type: "image/jpeg" });
   } catch {
     return file; // a picture this browser cannot read: the server decides

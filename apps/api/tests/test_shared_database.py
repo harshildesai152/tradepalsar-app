@@ -116,7 +116,7 @@ async def test_one_request_uses_one_connection(client, monkeypatch):
     try:
         for who, path in [(user, "/api/desk/state"), (broker, "/api/desk/state"), (user, "/api/chat/conversations"), (broker, "/api/chat/conversations"),
                           (user, f"/api/chat/conversations/{conv}/messages"), (broker, f"/api/desk/messages?client_id={user.user_id}"),
-                          (user, "/api/announcements"), (broker, "/api/broker/groups"), (user, "/api/feed/signals"), (broker, "/api/signals")]:
+                          (user, "/api/notifications"), (broker, "/api/broker/groups"), (user, "/api/feed/signals"), (broker, "/api/signals")]:
             most[0] = held[0] = 0
             r = await who.get(path)
             assert r.status_code == 200, (path, r.text)

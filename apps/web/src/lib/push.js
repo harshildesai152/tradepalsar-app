@@ -22,19 +22,23 @@ export async function currentSubscription() {
   return reg ? reg.pushManager.getSubscription() : null;
 }
 
+const register = (sub) => {
+  const { endpoint, keys } = sub.toJSON();
+  return post("/api/push/devices", { endpoint, p256dh: keys.p256dh, auth: keys.auth });
+};
+
 /** Ask permission, subscribe this browser and register it with the API. */
 export async function enablePush(vapidPublicKey) {
-  if (!vapidPublicKey) throw new Error("Push notifications are not configured on the server yet.");
-  const perm = await Notification.requestPermission();
-  if (perm !== "granted") throw new Error("Notifications are blocked for this site. Allow them in your browser settings.");
+  if (!vapidPublicKey) throw new Error("Push notifications are not set up on the server yet.");
+  if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications are blocked. Allow them for this site in your browser settings.");
   const reg = (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.register("/sw.js"));
   await navigator.serviceWorker.ready;
-  const sub =
-    (await reg.pushManager.getSubscription()) ||
-    (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(vapidPublicKey) }));
-  const json = sub.toJSON();
-  await post("/api/push/devices", { endpoint: json.endpoint, p256dh: json.keys.p256dh, auth: json.keys.auth });
-  return sub;
+  const key = b64ToBytes(vapidPublicKey);
+  let sub = await reg.pushManager.getSubscription();
+  const old = sub?.options?.applicationServerKey;
+  if (old && String(new Uint8Array(old)) !== String(key)) { await sub.unsubscribe(); sub = null; } // made for an earlier key of the server
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await register(sub);
 }
 
 export async function disablePush() {
@@ -42,4 +46,24 @@ export async function disablePush() {
   if (!sub) return;
   await post("/api/push/devices/remove", { endpoint: sub.endpoint }).catch(() => {});
   await sub.unsubscribe();
+}
+
+/** At every start: a browser that allows push belongs to whoever is signed in now. */
+export async function keepPush() {
+  try {
+    const sub = Notification.permission === "granted" && (await currentSubscription());
+    if (sub) await register(sub);
+  } catch {
+    /* no push in this browser, or offline: tried again at the next start */
+  }
+}
+
+/** Before signing out. The browser stays subscribed, so push continues after the next sign-in. */
+export async function forgetDevice() {
+  try {
+    const sub = await currentSubscription();
+    if (sub) await post("/api/push/devices/remove", { endpoint: sub.endpoint });
+  } catch {
+    /* offline or already signed out */
+  }
 }

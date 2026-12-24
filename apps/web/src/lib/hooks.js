@@ -26,25 +26,6 @@ export function useApi(path, deps = []) {
   return { ...state, reload: load, setData };
 }
 
-/** Run an async action with a pending flag and error capture. */
-export function useAction(fn) {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState(null);
-  const run = useCallback(async (...args) => {
-    setPending(true);
-    setError(null);
-    try {
-      return await fn(...args);
-    } catch (e) {
-      setError(e);
-      throw e;
-    } finally {
-      setPending(false);
-    }
-  }, [fn]);
-  return { run, pending, error, setError };
-}
-
 export function useDebounced(value, ms = 300) {
   const [v, setV] = useState(value);
   useEffect(() => {

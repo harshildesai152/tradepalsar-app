@@ -7,7 +7,7 @@
 import clsx from "clsx";
 import { forwardRef, useEffect, useId, useRef } from "react";
 import { AlertTriangle, Inbox, Loader2, X } from "lucide-react";
-import { STATUS_LABEL, initials } from "@/lib/format";
+import { initials } from "@/lib/format";
 
 export const cx = clsx;
 
@@ -16,7 +16,6 @@ const BTN = {
   secondary: "bg-canvas text-ink border border-line hover:border-line-strong hover:bg-surface disabled:text-faint",
   ghost: "text-ink-2 hover:bg-surface-2 disabled:text-faint",
   danger: "bg-sell text-white hover:brightness-95 disabled:opacity-50",
-  buy: "bg-buy text-white hover:brightness-95",
 };
 const SIZE = { sm: "h-8 px-3 text-[13px] gap-1.5", md: "h-10 px-4 text-sm gap-2", lg: "h-12 px-5 text-[15px] gap-2" };
 
@@ -90,24 +89,6 @@ export function Checkbox({ label, description, className, ...rest }) {
   );
 }
 
-export function Toggle({ checked, onChange, label, description, disabled }) {
-  return (
-    <div className="flex items-center justify-between gap-4 py-3">
-      <div>
-        <div className="text-sm text-ink">{label}</div>
-        {description && <div className="text-[12.5px] text-muted mt-0.5">{description}</div>}
-      </div>
-      <button
-        type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled}
-        onClick={() => onChange(!checked)}
-        className={cx("relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50", checked ? "bg-brand-600" : "bg-line-strong")}
-      >
-        <span className={cx("absolute top-0.5 size-5 rounded-full bg-white shadow transition-transform", checked ? "translate-x-5.5" : "translate-x-0.5")} />
-      </button>
-    </div>
-  );
-}
-
 export function Card({ className, children, padded = true, as: As = "div", ...rest }) {
   return (
     <As className={cx("rounded-lg border border-line bg-canvas shadow-[var(--shadow-card)]", padded && "p-4 sm:p-5", className)} {...rest}>
@@ -155,26 +136,6 @@ export function Badge({ tone = "neutral", className, children, dot }) {
     <span className={cx("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11.5px] font-semibold tracking-wide whitespace-nowrap", BADGE[tone], className)}>
       {dot && <span className="size-1.5 rounded-full bg-current" aria-hidden />}
       {children}
-    </span>
-  );
-}
-
-const STATUS_TONE = {
-  DRAFT: "neutral", PUBLISHED: "brand", ACTIVE: "brand", MODIFIED: "warn", TARGET_HIT: "buy", SL_HIT: "sell",
-  CANCELLED: "sell", EXPIRED: "neutral", CLOSED: "neutral",
-};
-
-export function StatusBadge({ status }) {
-  const live = ["PUBLISHED", "ACTIVE", "MODIFIED"].includes(status);
-  return <Badge tone={STATUS_TONE[status] || "neutral"} dot={live}>{STATUS_LABEL[status] || status}</Badge>;
-}
-
-export function DirectionPill({ direction, size = "md" }) {
-  const buy = direction === "BUY";
-  return (
-    <span className={cx("inline-flex items-center justify-center rounded-md font-bold tracking-wider",
-      size === "lg" ? "h-8 px-3 text-sm" : "h-6 px-2 text-[11.5px]", buy ? "bg-buy text-white" : "bg-sell text-white")}>
-      {direction}
     </span>
   );
 }
@@ -325,31 +286,6 @@ export function Table({ columns, rows, empty, onRowClick, rowKey = "id" }) {
           ))}
         </tbody>
       </table>
-    </div>
-  );
-}
-
-export function Funnel({ data }) {
-  if (!data) return null;
-  const total = data.recipients || data.published || 0;
-  const steps = [
-    ["Sent", data.recipients ?? data.published],
-    ["Dispatched", data.dispatched],
-    ["Delivered", data.delivered],
-    ["Opened", data.opened],
-    ["Acknowledged", data.acknowledged],
-  ].filter(([, v]) => v !== undefined);
-  return (
-    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-      {steps.map(([label, v]) => (
-        <div key={label} className="rounded-md bg-surface px-3 py-2.5">
-          <div className="text-[11.5px] font-medium text-muted">{label}</div>
-          <div className="num text-lg font-semibold">{v ?? 0}</div>
-          <div className="mt-1.5 h-1 rounded-full bg-surface-2">
-            <div className="h-1 rounded-full bg-brand-500" style={{ width: `${total ? Math.round(((v || 0) / total) * 100) : 0}%` }} />
-          </div>
-        </div>
-      ))}
     </div>
   );
 }

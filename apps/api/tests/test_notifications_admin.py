@@ -113,28 +113,29 @@ async def test_announcements_reach_audience_only(client):
     admin = await make_admin(client)
     a = await make_broker(client, admin, "Alpha")
     b = await make_broker(client, admin, "Beta")
-    g = (await a.post("/api/broker/groups", json={"name": "VIP"})).json()["id"]
-    a1 = await make_client(client, a, "Ravi", [g])
-    a2 = await make_client(client, a, "Meera")
+    a1 = await make_client(client, a, "Ravi")
     b1 = await make_client(client, b, "Bob")
-    body = {"title": "Holiday notice", "body": "Markets closed on Friday.", "audience_kind": "GROUPS", "group_ids": [g]}
-    prev = (await a.post("/api/announcements/preview", json={**body, "confirm_recipient_count": 1})).json()
-    assert prev["recipient_count"] == 1
-    r = await a.post("/api/announcements", json={**body, "confirm_recipient_count": 1})
+
+    async def heard(who) -> list[str]:
+        return [x["title"] for x in (await who.get("/api/notifications?category=announcements")).json()["items"]]
+
+    body = {"title": "New features", "body": "Trades now show the lot size.", "audience_kind": "ALL_BROKERS"}
+    assert (await admin.post("/api/announcements/preview", json=body)).json()["recipient_count"] == 2
+    r = await admin.post("/api/announcements", json={**body, "confirm_recipient_count": 1})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "AUDIENCE_CHANGED"
+    assert (await admin.post("/api/announcements", json={**body, "confirm_recipient_count": 2})).status_code == 201
+    r = await admin.post("/api/announcements", json={"title": "For Alpha", "body": "Your plan changes.", "audience_kind": "TENANTS",
+                                                      "tenant_ids": [a.tenant_id], "confirm_recipient_count": 2})
     assert r.status_code == 201
-    await process_outbox_once()
-    assert [x["title"] for x in (await a1.get("/api/announcements")).json()] == ["Holiday notice"]
-    assert (await a2.get("/api/announcements")).json() == []
-    assert (await b1.get("/api/announcements")).json() == []
-    # Admin to all brokers.
-    r = await admin.post("/api/announcements", json={"title": "Platform update", "body": "New features shipped.",
-                                                      "audience_kind": "ALL_BROKERS", "confirm_recipient_count": 2})
-    assert r.status_code == 201
-    titles_a = [x["title"] for x in (await a.get("/api/announcements")).json()]
-    assert "Platform update" in titles_a and "Holiday notice" in titles_a
-    assert [x["title"] for x in (await b.get("/api/announcements")).json()] == ["Platform update"]
-    # Clients cannot send announcements.
-    assert (await a1.post("/api/announcements", json={**body, "confirm_recipient_count": 1})).status_code == 403
+    while await process_outbox_once():
+        pass
+    assert (await heard(a), await heard(a1)) == (["For Alpha", "New features"], ["For Alpha"])
+    assert (await heard(b), await heard(b1)) == (["New features"], [])
+    sent = (await admin.get("/api/announcements")).json()
+    assert [(x["title"], x["tenants"]) for x in sent] == [("For Alpha", ["Alpha"]), ("New features", [])]
+    for who in (a, a1):  # an AP announces in their channels instead
+        assert (await who.post("/api/announcements", json={**body, "confirm_recipient_count": 2})).status_code == 403
+        assert (await who.get("/api/announcements")).status_code == 403
 
 
 async def test_support_tickets_scoped(client):
@@ -149,7 +150,8 @@ async def test_support_tickets_scoped(client):
     assert (await b.get("/api/support/tickets")).json() == []
     assert (await b.patch(f"/api/support/tickets/{tid}", json={"status": "resolved"})).status_code == 404
     assert (await a.patch(f"/api/support/tickets/{tid}", json={"status": "resolved", "resolution": "Explained delay"})).status_code == 200
-    assert (await admin.get("/api/admin/compliance")).json()["complaints"][0]["status"] == "resolved"
+    seen = (await admin.get("/api/support/tickets")).json()
+    assert {(t["kind"], t["tenant"], t["status"]) for t in seen} >= {("complaint", "Alpha", "resolved")}
 
 
 async def test_admin_suspends_user_and_tenant(client):

@@ -1,19 +1,24 @@
 "use client";
 
-import { Activity, FileCheck2, LifeBuoy, Megaphone, MessageSquare, ShieldCheck } from "lucide-react";
-import AppShell from "@/components/shell/AppShell";
-import { MoreMenu } from "@/components/shared/PublisherShared";
-import { PageHeader } from "@/components/ui";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ChevronRight, LogOut } from "lucide-react";
+import AppShell, { NAV } from "@/components/shell/AppShell";
+import { Button, Card, PageHeader } from "@/components/ui";
+import { useAuth } from "@/lib/auth";
 
 export default function AdminMore() {
+  const { logout } = useAuth();
+  const router = useRouter();
   return (
-    <AppShell roles={["admin"]}>
+    <AppShell>
       <PageHeader title="More" />
-      <MoreMenu links={[
-        ["/admin/announcements", "Announcements", Megaphone], ["/admin/compliance", "Compliance", FileCheck2],
-        ["/admin/audit", "Audit log", ShieldCheck], ["/admin/support", "Support and complaints", LifeBuoy],
-        ["/chat", "Broker chat", MessageSquare], ["/admin/monitoring", "Monitoring", Activity],
-      ]} />
+      <Card padded={false}>
+        <ul className="divide-y divide-line">
+          {NAV.slice(4).map((x) => <li key={x.href}><Link href={x.href} className="flex items-center gap-3 px-4 py-3.5 text-sm hover:bg-surface"><x.icon className="size-[18px] text-muted" aria-hidden /><span className="flex-1">{x.label}</span><ChevronRight className="size-4 text-faint" aria-hidden /></Link></li>)}
+        </ul>
+      </Card>
+      <Button variant="secondary" className="mt-4 w-full" icon={LogOut} onClick={async () => { await logout(); router.replace("/login"); }}>Sign out</Button>
     </AppShell>
   );
 }

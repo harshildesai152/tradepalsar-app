@@ -45,29 +45,25 @@ async function parseError(res) {
   return new ApiError(res.status, "ERROR", "Request failed.");
 }
 
-export async function refreshSession() {
-  if (!refreshing) {
-    refreshing = (async () => {
-      try {
-        const res = await fetch("/api/auth/refresh", {
-          method: "POST",
-          credentials: "include",
-          headers: { "X-Requested-With": "tradepulsar" },
-        });
-        if (!res.ok) {
-          setAccessToken(null);
-          return null;
-        }
-        const data = await res.json();
-        setAccessToken(data.access_token);
-        return data.access_token;
-      } catch {
-        return null;
-      } finally {
-        setTimeout(() => (refreshing = null), 0);
-      }
-    })();
-  }
+const offline = () => new ApiError(0, "NETWORK", "You appear to be offline. Check your connection.");
+
+/**
+ * A new access token, or null when the person is signed out. Throws when the server can't be
+ * reached or is restarting: that says nothing about the session, so nobody is signed out for it.
+ */
+export function refreshSession() {
+  refreshing ??= (async () => {
+    try {
+      const res = await fetch("/api/auth/refresh", { method: "POST", credentials: "include", headers: { "X-Requested-With": "tradepulsar" } })
+        .catch(() => { throw offline(); });
+      if (res.status !== 401 && !res.ok) throw await parseError(res);
+      const token = res.ok ? (await res.json()).access_token : null;
+      setAccessToken(token);
+      return token;
+    } finally {
+      setTimeout(() => (refreshing = null), 0);
+    }
+  })();
   return refreshing;
 }
 
@@ -84,7 +80,7 @@ export async function api(path, { method = "GET", body, headers = {}, raw = fals
   try {
     res = await fetch(path, { method, headers: h, body: payload, credentials: "include" });
   } catch {
-    throw new ApiError(0, "NETWORK", "You appear to be offline. Check your connection.");
+    throw offline();
   }
   if (res.status === 401 && retry && !path.startsWith("/api/auth/login") && !path.startsWith("/api/auth/mfa/verify")) {
     const t = await refreshSession();

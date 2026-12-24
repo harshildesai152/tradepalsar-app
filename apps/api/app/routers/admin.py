@@ -38,7 +38,7 @@ async def overview(p: Principal = Depends(require_admin), s: AsyncSession = admi
         "tenants": {"active": tenants.get("active", 0), "pending": tenants.get("pending", 0),
                     "suspended": tenants.get("suspended", 0)},
         "users": {"brokers": members.get("owner", 0) + members.get("staff", 0), "clients": members.get("client", 0)},
-        "signals": {"published_24h": signals_24h, "live": live}, "messages_24h": msgs_24h,
+        "trades": {"published_24h": signals_24h, "live": live}, "messages_24h": msgs_24h,
         "attention": {"documents_to_review": to_review, "open_complaints": tickets.get("complaint", 0), "open_questions": tickets.get("support", 0),
                       "instruments_old": bool(get_settings().instrument_source_list) and not (ref and ref.fresh), **(await _failure_counts(s))},
     }
@@ -91,7 +91,7 @@ async def tenant_detail(tenant_id: uuid.UUID, p: Principal = Depends(require_adm
         "max_clients": t.max_clients, "subscription_status": t.subscription_status,
         "subscription_renews_on": t.subscription_renews_on, "contact_email": t.contact_email,
         "contact_phone": t.contact_phone, "created_at": t.created_at, "approved_at": t.approved_at,
-        "signals_published": stats, "clients": dict(clients),
+        "trades_published": stats, "clients": dict(clients),
         "team": [{"id": str(u.id), "full_name": u.full_name, "email": u.email, "role": tm.role, "status": tm.status,
                   "can_publish": tm.can_publish or tm.role == "owner", "mfa_enabled": u.mfa_enabled} for u, tm in team],
         "subscriptions": [{"plan": x.plan, "max_clients": x.max_clients, "status": x.status, "renews_on": x.renews_on,
@@ -136,8 +136,8 @@ async def update_tenant(tenant_id: uuid.UUID, body: TenantUpdateIn, request: Req
         msg = {"active": "Your Trade Pulsar workspace is approved", "suspended": "Your workspace was suspended",
                "rejected": "Your application was not approved"}.get(changes.get("status", ""), "Your workspace settings changed")
         if "publishing_mode" in changes and "status" not in changes:
-            msg = {"pilot": "Signal publishing is enabled (pilot)", "live": "Live signal publishing is enabled",
-                   "disabled": "Signal publishing was turned off"}[changes["publishing_mode"]]
+            msg = {"pilot": "You can publish trades now, marked as pilot", "live": "You can publish trades now",
+                   "disabled": "Publishing trades was turned off"}[changes["publishing_mode"]]
         await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(owner), "title": msg, "body": body.reason or "",
                                             "link": "/open", "email": True, "dedupe_key": f"tenant:{t.id}:{m.utcnow().timestamp()}"},
                       f"tenant:{t.id}:{m.utcnow().timestamp()}", t.id)
@@ -165,24 +165,6 @@ async def set_plan(tenant_id: uuid.UUID, body: PlanIn, request: Request, p: Prin
                          renews_on=body.renews_on, changed_by=p.user_id))
     await audit(s, "admin.subscription", actor=p.user, tenant_id=t.id, target_type="tenant", target_id=t.id,
                 data=body.model_dump(mode="json"), ip=client_ip(request))
-    await s.commit()
-    return {"ok": True}
-
-
-class MemberPermIn(BaseModel):
-    can_publish: bool
-
-
-@router.patch("/tenants/{tenant_id}/members/{user_id}")
-async def set_member_permission(tenant_id: uuid.UUID, user_id: uuid.UUID, body: MemberPermIn, request: Request,
-                                p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
-    tm = (await s.execute(select(m.TenantMember).where(m.TenantMember.tenant_id == tenant_id, m.TenantMember.user_id == user_id,
-                                                       m.TenantMember.role == "staff"))).scalar_one_or_none()
-    if tm is None:
-        raise api_error(404, "NOT_FOUND", "Team member not found.")
-    tm.can_publish = body.can_publish
-    await audit(s, "admin.publish_permission", actor=p.user, tenant_id=tenant_id, target_type="user", target_id=user_id,
-                data=body.model_dump(), ip=client_ip(request))
     await s.commit()
     return {"ok": True}
 
@@ -269,7 +251,7 @@ async def reset_mfa(user_id: uuid.UUID, request: Request, p: Principal = Depends
     return {"ok": True}
 
 
-# --- monitoring & compliance -------------------------------------------------------------------
+# --- monitoring --------------------------------------------------------------------------------
 
 
 @router.get("/audit-logs")
@@ -287,22 +269,6 @@ async def audit_logs(action: str | None = None, tenant_id: uuid.UUID | None = No
     return [{"id": str(a.id), "action": a.action, "actor_email": a.actor_email, "tenant_id": str(a.tenant_id) if a.tenant_id else None,
              "target_type": a.target_type, "target_id": a.target_id, "data": a.data, "ip": a.ip, "created_at": a.created_at}
             for a in rows]
-
-
-@router.get("/compliance")
-async def compliance(p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
-    consents = dict((await s.execute(select(m.Consent.kind, func.count()).group_by(m.Consent.kind))).all())
-    complaints = (await s.execute(select(m.SupportTicket, m.Tenant.name).join(m.Tenant, m.Tenant.id == m.SupportTicket.tenant_id)
-                                  .where(m.SupportTicket.kind == "complaint").order_by(m.SupportTicket.created_at.desc()).limit(100))).all()
-    modes = dict((await s.execute(select(m.Tenant.publishing_mode, func.count()).where(m.Tenant.kind == "broker")
-                                  .group_by(m.Tenant.publishing_mode))).all())
-    return {
-        "publishing_modes": modes,
-        "consents": consents,
-        "complaints": [{"id": str(c.id), "tenant": n, "subject": c.subject, "status": c.status, "created_at": c.created_at}
-                       for c, n in complaints],
-        "retention": "Messages, signal versions, signal events and audit logs are never deleted by the application.",
-    }
 
 
 @router.get("/failures")

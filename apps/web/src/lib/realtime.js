@@ -72,7 +72,7 @@ function connect() {
     socket = null;
     if (refCount === 0) return setState("idle");
     setState("offline");
-    if (ev.code === 4401) await refreshSession(); // token expired: get a new one first
+    if (ev.code === 4401) await refreshSession().catch(() => {}); // token expired: get a new one first
     scheduleRetry();
   };
   ws.onerror = () => {

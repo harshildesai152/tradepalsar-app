@@ -9,6 +9,11 @@ const nextConfig = {
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${API_ORIGIN}/api/:path*` }];
   },
+  // Addresses of the first version's screens, still in people's bookmarks and older notifications.
+  async redirects() {
+    return [["/broker/:path*", "/ap"], ["/app/:path*", "/client"], ["/chat/:path*", "/"], ["/notifications", "/open?page=alerts"], ["/review", "/admin/verification"], ["/admin/signals/:path*", "/admin"], ["/admin/compliance", "/admin/verification"]]
+      .map(([source, destination]) => ({ source, destination, permanent: false }));
+  },
   async headers() {
     return [
       {

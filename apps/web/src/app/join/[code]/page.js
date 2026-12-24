@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
+import AgreeTerms from "@/components/shell/AgreeTerms";
 import AuthLayout from "@/components/shell/AuthLayout";
+import { PASSWORD_HINT } from "@/components/shell/PasswordFields";
 import { Alert, Button, Checkbox, Field, Input, Skeleton } from "@/components/ui";
 import { get, post } from "@/lib/api";
 import { homeFor, useAuth } from "@/lib/auth";
@@ -51,7 +53,7 @@ export default function JoinWithCodePage() {
           <Field label="Phone" htmlFor="p"><Input id="p" type="tel" value={f.phone} onChange={set("phone")} autoComplete="tel" /></Field>
         </div>
         <Field label="Email" required htmlFor="e"><Input id="e" type="email" required value={f.email} onChange={set("email")} autoComplete="email" /></Field>
-        <Field label="Create a password" required htmlFor="pw" hint="At least 10 characters with upper and lower case letters and a number.">
+        <Field label="Create a password" required htmlFor="pw" hint={PASSWORD_HINT}>
           <Input id="pw" type="password" required minLength={10} value={f.password} onChange={set("password")} autoComplete="new-password" />
         </Field>
         <div className="rounded-md border border-line bg-surface p-4">
@@ -59,8 +61,8 @@ export default function JoinWithCodePage() {
           <p className="mt-1.5 max-h-36 overflow-y-auto text-[13px] leading-relaxed text-ink-2 scrollbar-thin">{ap.risk_disclosure}</p>
         </div>
         <Checkbox checked={f.accept_risk_disclosure} onChange={set("accept_risk_disclosure")} label="I have read and understood the risk disclosure." />
-        <Checkbox checked={f.accept_terms} onChange={set("accept_terms")} label="I agree to the Trade Pulsar terms of service and privacy policy."
-          description="Trade Pulsar never asks for your trading account password, OTP or funds." />
+        <Checkbox checked={f.accept_terms} onChange={set("accept_terms")} label={<AgreeTerms />}
+          description="Trade Pulsar never asks for your trading password, OTP or money." />
         <Button type="submit" size="lg" className="w-full" loading={busy} disabled={!f.accept_terms || !f.accept_risk_disclosure}>Send request</Button>
         <p className="text-center text-[12.5px] text-muted">{ap.ap_name} approves new clients before they can see anything.</p>
       </form>

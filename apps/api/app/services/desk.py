@@ -275,7 +275,9 @@ async def _notices(s: AsyncSession, p: Principal) -> list[dict]:
         ref: dict = {}
         to_what = dict(parse_qsl(urlsplit(n.link or "").query))
         kind = "trade" if n.category.startswith("signal") else "channel" if n.category in ("message", "announcement") else "verify"
-        if "trade" in to_what:
+        if "page" in to_what:
+            ref["page"] = to_what["page"]
+        elif "trade" in to_what:
             ref["tradeId"] = to_what["trade"]
         elif "channel" in to_what:
             ref["channelId"] = to_what["channel"]

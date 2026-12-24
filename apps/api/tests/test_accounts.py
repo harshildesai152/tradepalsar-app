@@ -491,7 +491,7 @@ async def test_platform_can_write_to_one_ap(client):
     token, _ = await enrol_mfa(client, (await client.post("/api/auth/login", json={"email": "new@b.example.com", "password": PASSWORD})).json()["access_token"])
     tid = (await me(client, token)).json()["tenant"]["id"]
     body = {"title": "One document is missing", "body": "Please add the exchange approval.", "audience_kind": "TEAMS", "tenant_ids": [tid]}
-    assert (await a.post("/api/announcements/preview", json={**body, "confirm_recipient_count": 1})).status_code == 422  # not for APs
+    assert (await a.post("/api/announcements/preview", json=body)).status_code == 403  # not for APs
     r = await admin.post("/api/announcements", json={**body, "confirm_recipient_count": 1})
     assert r.status_code == 201 and r.json()["recipient_count"] == 1
     await process_outbox_once()

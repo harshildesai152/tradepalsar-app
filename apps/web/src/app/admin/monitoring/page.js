@@ -1,88 +1,80 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { RotateCw } from "lucide-react";
+import { useDo } from "@/components/admin/Forms";
 import AppShell from "@/components/shell/AppShell";
 import { Badge, Button, Card, ErrorState, LoadingList, PageHeader, SectionTitle, Stat, Table } from "@/components/ui";
-import { useToast } from "@/components/ui/toast";
 import { post } from "@/lib/api";
 import { relTime } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
 
+function Ready({ label, ok, note }) {
+  return (
+    <li className="py-2.5">
+      <div className="flex items-center justify-between gap-3 text-sm"><span>{label}</span><Badge tone={ok ? "buy" : "warn"}>{ok ? "Ready" : "Not set up"}</Badge></div>
+      {note && <p className="mt-0.5 text-[12.5px] text-muted">{note}</p>}
+    </li>
+  );
+}
+
 function Inner() {
-  const toast = useToast();
   const health = useApi("/api/admin/health");
   const failures = useApi("/api/admin/failures");
-  const [at, setAt] = useState(() => new Date().toISOString());
-  const [, tick] = useState(0);
+  const [run, busy] = useDo();
+  const { reload: again } = health;
+  const { reload: failuresAgain } = failures;
   useEffect(() => {
-    const t = setInterval(() => { health.reload(true); failures.reload(true); setAt(new Date().toISOString()); }, 30000);
-    const r = setInterval(() => tick((n) => n + 1), 10000);
-    return () => { clearInterval(t); clearInterval(r); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const t = setInterval(() => { if (!document.hidden) { again(true); failuresAgain(true); } }, 30000);
+    return () => clearInterval(t);
+  }, [again, failuresAgain]);
   if (health.loading || failures.loading) return <LoadingList rows={4} />;
   if (health.error) return <ErrorState error={health.error} onRetry={health.reload} />;
   const h = health.data;
-  async function retry(id) {
-    try {
-      await post(`/api/admin/failures/events/${id}/retry`);
-      toast("Event queued again.");
-      failures.reload(true);
-    } catch (e) {
-      toast(e.message, "error");
-    }
-  }
+  const mails = h.emails_24h;
+  const full = h.database_mb / h.database_limit_mb;
   return (
     <div className="space-y-5">
-      <p className="text-[12.5px] text-muted">Updated {relTime(at)} · refreshes every 30 seconds</p>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Database latency" value={`${h.database_ms} ms`} />
-        <Stat label="Events waiting" value={h.outbox_pending} hint={h.oldest_pending_at ? `oldest ${relTime(h.oldest_pending_at)}` : "queue is clear"} />
-        <Stat label="Live connections" value={h.websocket_connections} />
-        <Stat label="Failed push, 7 days" value={h.failures.failed_push_7d} />
+        <Stat label="Database size" value={`${h.database_mb} MB`} hint={full > 0.8 ? "Nearly full: get more space or remove files" : `New files stop at ${h.database_limit_mb} MB`} />
+        <Stat label="Database answers in" value={`${h.database_ms} ms`} />
+        <Stat label="People connected" value={h.websocket_connections} />
+        <Stat label="Tasks waiting" value={h.outbox_pending} hint={h.oldest_pending_at ? `oldest ${relTime(h.oldest_pending_at)}` : "none"} />
       </div>
       <Card>
-        <SectionTitle title="Integrations" />
-        <ul className="space-y-2 text-sm">
-          <li className="flex items-center justify-between gap-3"><span>Web Push (VAPID keys)</span><Badge tone={h.push_configured ? "buy" : "warn"}>{h.push_configured ? "Configured" : "Not configured"}</Badge></li>
-          {!h.push_configured && <li className="text-[12.5px] text-muted">Without VAPID keys, signals still reach the in-app feed and notification centre, but phones get no push alerts.</li>}
-          <li className="flex items-center justify-between gap-3"><span>Invitation email (Brevo)</span><Badge tone={h.email_configured ? "buy" : "warn"}>{h.email_configured ? "Configured" : "Not configured"}</Badge></li>
-          {!h.email_configured && <li className="text-[12.5px] text-muted">Without email, sub-brokers share the invitation link themselves.</li>}
+        <SectionTitle title="Services" />
+        <ul className="divide-y divide-line">
+          <Ready label="Push notifications" ok={h.push_configured} note={h.push_configured ? `${h.failures.failed_push_7d} failed in the last 7 days` : "Trades still arrive inside the app, but not on a locked phone."} />
+          <Ready label="Emails (Brevo)" ok={h.email_configured} note={h.email_configured ? `Last 24 hours: ${mails.sent || 0} sent, ${mails.failed || 0} failed, ${mails.skipped || 0} left out to stay inside the daily limit` : "APs send invitation links themselves, and people can't reset a forgotten password alone."} />
         </ul>
       </Card>
       <section>
-        <SectionTitle title="Background events that failed or are retrying" />
+        <SectionTitle title="Background tasks that failed or are tried again" />
         {failures.error ? <ErrorState error={failures.error} onRetry={failures.reload} /> : (
-          <Table rows={failures.data.events} empty={<Card><p className="py-4 text-center text-sm text-muted">No failed events.</p></Card>} columns={[
-            { key: "t", label: "Event", render: (e) => <span className="font-mono text-[12.5px]">{e.event_type}</span> },
-            { key: "s", label: "Status", render: (e) => <Badge tone={e.status === "dead" ? "sell" : "warn"}>{e.status === "dead" ? "failed" : "retrying"}</Badge> },
-            { key: "a", label: "Attempts", render: (e) => <span className="num">{e.attempts}</span> },
+          <Table rows={failures.data.events} empty={<Card><p className="py-4 text-center text-sm text-muted">None</p></Card>} columns={[
+            { key: "t", label: "Task", render: (e) => <span className="font-mono text-[12.5px]">{e.event_type}</span> },
+            { key: "s", label: "Status", render: (e) => <Badge tone={e.status === "dead" ? "sell" : "warn"}>{e.status === "dead" ? "failed" : "trying again"}</Badge> },
+            { key: "a", label: "Tries", render: (e) => <span className="num">{e.attempts}</span> },
             { key: "e", label: "Last error", render: (e) => <span className="line-clamp-2 text-[12.5px] text-muted">{e.last_error}</span> },
-            { key: "r", label: "", render: (e) => e.status === "dead" && <Button size="sm" variant="secondary" icon={RotateCw} onClick={() => retry(e.id)}>Retry</Button> },
+            { key: "r", label: "", render: (e) => e.status === "dead" && <Button size="sm" variant="secondary" icon={RotateCw} disabled={busy} onClick={async () => { await run(() => post(`/api/admin/failures/events/${e.id}/retry`), "It runs again now."); failures.reload(true); }}>Try again</Button> },
           ]} />
         )}
       </section>
-      <section>
-        <SectionTitle title="Push deliveries that failed" />
-        {!failures.error && (
-          <Table rows={failures.data.push} empty={<Card><p className="py-4 text-center text-sm text-muted">No failed push deliveries.</p></Card>} columns={[
-            { key: "u", label: "User", render: (d) => d.user },
-            { key: "s", label: "Status", render: (d) => <Badge tone={d.status === "dead" ? "sell" : "warn"}>{d.status === "dead" ? "gave up" : "retrying"}</Badge> },
-            { key: "a", label: "Attempts", render: (d) => <span className="num">{d.attempts}</span> },
+      {failures.data?.push.length > 0 && (
+        <section>
+          <SectionTitle title="Push notifications that failed" />
+          <Table rows={failures.data.push} columns={[
+            { key: "u", label: "Person", render: (d) => d.user },
+            { key: "s", label: "Status", render: (d) => <Badge tone={d.status === "dead" ? "sell" : "warn"}>{d.status === "dead" ? "gave up" : "trying again"}</Badge> },
+            { key: "a", label: "Tries", render: (d) => <span className="num">{d.attempts}</span> },
             { key: "e", label: "Last error", render: (d) => <span className="line-clamp-2 text-[12.5px] text-muted">{d.last_error}</span> },
           ]} />
-        )}
-      </section>
+        </section>
+      )}
     </div>
   );
 }
 
 export default function MonitoringPage() {
-  return (
-    <AppShell roles={["admin"]} wide>
-      <PageHeader title="Monitoring" />
-      <Inner />
-    </AppShell>
-  );
+  return <AppShell><PageHeader title="Monitoring" subtitle="Refreshes every 30 seconds." /><Inner /></AppShell>;
 }

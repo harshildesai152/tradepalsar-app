@@ -2,7 +2,7 @@ export default function manifest() {
   return {
     name: "Trade Pulsar",
     short_name: "Trade Pulsar",
-    description: "Trade signals and Trade Chat from your sub-broker.",
+    description: "Trades, channels and private chat with your Authorised Person.",
     id: "/",
     start_url: "/",
     scope: "/",

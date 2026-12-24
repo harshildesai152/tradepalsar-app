@@ -32,7 +32,7 @@ const jbMono = localFont({
 
 export const metadata = {
   title: { default: "Trade Pulsar", template: "%s · Trade Pulsar" },
-  description: "Trade signals, Trade Chat and client communication for sub-brokers and their clients.",
+  description: "Trades, channels and private chat for Authorised Persons and their clients.",
   applicationName: "Trade Pulsar",
   appleWebApp: { capable: true, title: "Trade Pulsar", statusBarStyle: "default" },
   icons: { icon: "/icons/icon-192.png", apple: "/icons/apple-touch-icon.png" },
