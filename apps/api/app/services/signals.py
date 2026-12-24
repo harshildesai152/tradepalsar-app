@@ -13,12 +13,11 @@ from decimal import ROUND_DOWN, Decimal
 import uuid
 
 from sqlalchemy import and_, func, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
 from app.deps import Principal, api_error
-from app.services.common import audit, enqueue
+from app.services.common import audit, enqueue, insert_each
 from app.services.permissions import TRADE_CATEGORIES, rights_for
 
 SEGMENTS = ("EQUITY", "FUTURES", "OPTIONS", "INDEX", "COMMODITY", "CURRENCY")
@@ -119,8 +118,10 @@ def label_of(sig: m.Signal) -> str:
     return f"{sig.instrument} {exp} FUT" if sig.segment == "FUTURES" else sig.instrument
 
 
-async def post_to_channels(s: AsyncSession, sig: m.Signal, kind: str, body: str) -> None:
-    """Show the trade, and every later change to it, in the channels it was published to."""
+async def post_to_channels(s: AsyncSession, sig: m.Signal, kind: str, body: str) -> str:
+    """Show the trade, and every later change to it, in the channels it was published to.
+
+    Returns the time of these cards: the event that follows sends exactly them to the open apps."""
     convs = (await s.execute(
         select(m.Conversation).join(m.SignalAudience, m.SignalAudience.group_id == m.Conversation.group_id)
         .where(m.SignalAudience.signal_id == sig.id))).scalars().all()
@@ -129,6 +130,7 @@ async def post_to_channels(s: AsyncSession, sig: m.Signal, kind: str, body: str)
         s.add(m.Message(tenant_id=sig.tenant_id, conversation_id=c.id, sender_id=sig.publisher_id, kind=kind,
                         signal_id=sig.id, body=body, created_at=now))
         c.last_message_at = now
+    return now.isoformat()
 
 
 def snapshot(sig: m.Signal) -> dict:
@@ -294,22 +296,15 @@ async def publish(
         s.add(m.SignalAudience(tenant_id=sig.tenant_id, signal_id=sig.id, **a))
     await s.flush()
     # Recipient rows: unique (signal_id, user_id) makes retries harmless.
-    for chunk_start in range(0, len(recipients), 1000):
-        chunk = recipients[chunk_start : chunk_start + 1000]
-        await s.execute(
-            pg_insert(m.SignalRecipient)
-            .values([
-                {"id": uuid.uuid4(), "tenant_id": tid, "signal_id": sig.id, "user_id": uid, "published_at": now}
-                for uid, tid in chunk
-            ])
-            .on_conflict_do_nothing(constraint="uq_signal_recipient")
-        )
+    for tid in {t for _, t in recipients}:
+        await insert_each(s, m.SignalRecipient, "user_id", {u for u, t in recipients if t == tid},
+                          {"tenant_id": tid, "signal_id": sig.id, "published_at": now}, "uq_signal_recipient")
     entry = str(sig.entry_low) if sig.entry_low == sig.entry_high else f"{sig.entry_low} to {sig.entry_high}"
-    await post_to_channels(s, sig, "signal", f"{sig.direction} {label_of(sig)}. Entry {entry}, stop loss {sig.stop_loss}, "
+    cards = await post_to_channels(s, sig, "signal", f"{sig.direction} {label_of(sig)}. Entry {entry}, stop loss {sig.stop_loss}, "
                                              f"target {' / '.join(str(t) for t in sig.targets)}")
     s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type="PUBLISHED", version=1,
                         actor_id=p.user_id, data={"recipients": len(recipients), "audience": audience.kind}))
-    await enqueue(s, "SIGNAL_PUBLISHED", {"signal_id": str(sig.id), "version": 1}, f"signal:{sig.id}:v1", sig.tenant_id)
+    await enqueue(s, "SIGNAL_PUBLISHED", {"signal_id": str(sig.id), "cards": cards, "version": 1}, f"signal:{sig.id}:v1", sig.tenant_id)
     await audit(s, "signal.publish", actor=p.user, tenant_id=sig.tenant_id, target_type="signal", target_id=sig.id,
                 data={"recipients": len(recipients), "audience": audience.kind, "ref": sig.ref}, ip=ip)
     return sig
@@ -371,10 +366,10 @@ async def modify(s: AsyncSession, p: Principal, signal_id: uuid.UUID, changes: d
     names = {"entry_low": "entry", "stop_loss": "stop loss", "targets": "targets", "valid_until": "validity", "analysis": "reason"}
     show = [f"{names[k]} {_text(before[k])} to {_text(after[k])}" if k in ("entry_low", "stop_loss", "targets") else names[k]
             for k in changed if k in names]
-    await post_to_channels(s, sig, "system", f"{label_of(sig)}: changed {', '.join(show) or 'entry range'}")
+    cards = await post_to_channels(s, sig, "system", f"{label_of(sig)}: changed {', '.join(show) or 'entry range'}")
     s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type="MODIFIED", version=v,
                         actor_id=p.user_id, data={"changes": diff, "reason": reason, "notify": event}))
-    await enqueue(s, event, {"signal_id": str(sig.id), "version": v}, f"signal:{sig.id}:v{v}", sig.tenant_id)
+    await enqueue(s, event, {"signal_id": str(sig.id), "cards": cards, "version": v}, f"signal:{sig.id}:v{v}", sig.tenant_id)
     await audit(s, "signal.modify", actor=p.user, tenant_id=sig.tenant_id, target_type="signal", target_id=sig.id,
                 data={"version": v, "changes": diff, "reason": reason}, ip=ip)
     return sig
@@ -386,8 +381,8 @@ async def cancel(s: AsyncSession, p: Principal, signal_id: uuid.UUID, reason: st
     sig.closed_at = sig.updated_at = m.utcnow()
     s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type="CANCELLED",
                         version=sig.current_version, actor_id=p.user_id, data={"reason": reason}))
-    await post_to_channels(s, sig, "system", f"{label_of(sig)}: cancelled")
-    await enqueue(s, "SIGNAL_CANCELLED", {"signal_id": str(sig.id), "reason": reason}, f"signal:{sig.id}:cancel", sig.tenant_id)
+    cards = await post_to_channels(s, sig, "system", f"{label_of(sig)}: cancelled")
+    await enqueue(s, "SIGNAL_CANCELLED", {"signal_id": str(sig.id), "cards": cards, "reason": reason}, f"signal:{sig.id}:cancel", sig.tenant_id)
     await audit(s, "signal.cancel", actor=p.user, tenant_id=sig.tenant_id, target_type="signal", target_id=sig.id,
                 data={"reason": reason}, ip=ip)
     return sig
@@ -452,8 +447,8 @@ async def record_outcome(
     s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type=event, version=sig.current_version,
                         actor_id=p.user_id, data={"kind": kind, "target_index": target_index, "note": note,
                                                   "price": str(price) if price else None}))
-    await post_to_channels(s, sig, "system", f"{label_of(sig)}: {text}")
-    await enqueue(s, "SIGNAL_OUTCOME", {"signal_id": str(sig.id), "kind": kind, "target_index": target_index, "seq": seq,
+    cards = await post_to_channels(s, sig, "system", f"{label_of(sig)}: {text}")
+    await enqueue(s, "SIGNAL_OUTCOME", {"signal_id": str(sig.id), "cards": cards, "kind": kind, "target_index": target_index, "seq": seq,
                                         "status": sig.status}, f"signal:{sig.id}:outcome:{seq}", sig.tenant_id)
     await audit(s, "signal.outcome", actor=p.user, tenant_id=sig.tenant_id, target_type="signal", target_id=sig.id,
                 data={"kind": kind, "target_index": target_index, "close": close}, ip=ip)
@@ -475,8 +470,8 @@ async def expire_due(s: AsyncSession) -> int:
         sig.closed_at = sig.updated_at = now
         s.add(m.SignalEvent(tenant_id=sig.tenant_id, signal_id=sig.id, event_type="EXPIRED", version=sig.current_version))
         why = "" if sig.entry_active_at else ", entry was not reached"
-        await post_to_channels(s, sig, "system", f"{label_of(sig)}: expired{why}")
-        await enqueue(s, "SIGNAL_EXPIRED", {"signal_id": str(sig.id)}, f"signal:{sig.id}:expired", sig.tenant_id)
+        cards = await post_to_channels(s, sig, "system", f"{label_of(sig)}: expired{why}")
+        await enqueue(s, "SIGNAL_EXPIRED", {"signal_id": str(sig.id), "cards": cards}, f"signal:{sig.id}:expired", sig.tenant_id)
     await s.commit()
     return len(due)
 

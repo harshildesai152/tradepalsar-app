@@ -29,6 +29,7 @@ class Principal:
     kind: str  # admin | broker | client
     amr: tuple[str, ...]
     tenant_id: uuid.UUID | None = None
+    tenant_name: str = ""
     member_role: str | None = None  # owner | staff | client
     member_status: str | None = None
     can_publish: bool = False
@@ -99,6 +100,7 @@ async def load_principal(token: dict) -> Principal:
         kind=kind,
         amr=tuple(amr),
         tenant_id=tenant.id,
+        tenant_name=tenant.name,
         member_role=member.role,
         member_status=member.status if tenant.status == "active" or kind == "broker" else "suspended",
         can_publish=member.can_publish or member.role == "owner",

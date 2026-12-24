@@ -1,7 +1,7 @@
 """API of the AP app and client app: one read endpoint, plus trade publishing in a single step."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import uuid
 
@@ -16,7 +16,7 @@ from app.db import RLSContext, session_for
 from app.deps import Principal, api_error, client_ip, current_principal, db_for, require_broker, require_member
 from app.routers.chat import DirectIn, open_direct
 from app.services import calendar, desk, reference, signals as svc
-from app.services.common import audit, new_signal_ref, page_limit
+from app.services.common import RateLimiter, audit, new_signal_ref, page_limit, plain_json
 
 router = APIRouter(prefix="/api/desk", tags=["desk"])
 broker_db = db_for(require_broker)
@@ -37,20 +37,22 @@ async def require_desk(p: Principal = Depends(current_principal)) -> Principal:
 
 
 desk_db = db_for(require_desk)
+_seen = RateLimiter(1, 300)
 
 
 @router.get("/state")
-async def read_state(parts: str = "", p: Principal = Depends(require_desk), s: AsyncSession = desk_db):
+async def read_state(request: Request, parts: str = "", since: int | None = None, p: Principal = Depends(require_desk), s: AsyncSession = desk_db):
     wanted = [x for x in parts.split(",") if x] or list(desk.PARTS)
     if unknown := set(wanted) - set(desk.PARTS):
         raise api_error(422, "UNKNOWN_PART", f"Unknown part: {', '.join(sorted(unknown))}")
-    if p.is_client:  # shows the AP how recently the client was here; written at most every 5 minutes
+    if p.is_client and _seen.allow(str(p.user_id)):  # shows the AP how recently the client was here; written at most every 5 minutes
         async with session_for(RLSContext.system()) as sys:
             TM = m.TenantMember
             await sys.execute(update(TM).where(TM.user_id == p.user_id, TM.last_active_at.is_(None) | (
                 TM.last_active_at < m.utcnow() - timedelta(minutes=5))).values(last_active_at=m.utcnow()))
             await sys.commit()
-    return await desk.state(s, p, wanted)
+    after = datetime.fromtimestamp(since / 1000, timezone.utc) if since and 0 < since < 4e12 else None
+    return plain_json(request, await desk.state(s, p, wanted, after))
 
 
 async def _conversation(s: AsyncSession, p: Principal, channel_id: uuid.UUID | None, client_id: uuid.UUID | None) -> uuid.UUID:
@@ -72,7 +74,7 @@ async def find_conversation(channel_id: uuid.UUID | None = None, client_id: uuid
 
 
 @router.get("/messages")
-async def some_messages(before: datetime | None = None, conversation_id: uuid.UUID | None = None, channel_id: uuid.UUID | None = None,
+async def some_messages(request: Request, before: datetime | None = None, conversation_id: uuid.UUID | None = None, channel_id: uuid.UUID | None = None,
                         client_id: uuid.UUID | None = None, limit: int = 50,
                         p: Principal = Depends(require_member), s: AsyncSession = db_for(require_member)):
     """One conversation, newest page first. `desk.messages` only looks at conversations the caller belongs to."""
@@ -80,7 +82,7 @@ async def some_messages(before: datetime | None = None, conversation_id: uuid.UU
     before = before or m.utcnow() + timedelta(minutes=1)
     lim = page_limit(limit, 50, 100)
     items = await desk.messages(s, p, conv_id=cid, before=before, limit=lim)
-    return {"messages": items, "has_more": len(items) == lim}
+    return plain_json(request, {"messages": items, "has_more": len(items) == lim})
 
 
 # --- trades ------------------------------------------------------------------------------

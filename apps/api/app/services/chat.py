@@ -15,21 +15,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
 from app.deps import Principal, api_error
+from app.services.common import batches
 
 
 async def add_members(s: AsyncSession, conv: m.Conversation, user_ids, role: str = "member") -> None:
     ids = list(set(user_ids))
     if not ids:
         return
-    await s.execute(
-        pg_insert(m.ConversationMember)
-        .values([
-            {"id": uuid.uuid4(), "tenant_id": conv.tenant_id, "conversation_id": conv.id, "user_id": u,
-             "role": role, "created_at": m.utcnow()}
-            for u in ids
-        ])
-        .on_conflict_do_update(constraint="uq_conv_member", set_={"removed_at": None})
-    )
+    for part in batches(ids):
+        await s.execute(
+            pg_insert(m.ConversationMember)
+            .values([
+                {"id": uuid.uuid4(), "tenant_id": conv.tenant_id, "conversation_id": conv.id, "user_id": u,
+                 "role": role, "created_at": m.utcnow()}
+                for u in part
+            ])
+            .on_conflict_do_update(constraint="uq_conv_member", set_={"removed_at": None})
+        )
 
 
 async def broker_side_ids(s: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UUID]:

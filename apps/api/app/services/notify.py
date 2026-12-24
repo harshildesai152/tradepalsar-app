@@ -10,8 +10,8 @@ the user opted in to details.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import timedelta
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 import json
 import logging
 import uuid
@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
 from app.config import get_settings
+from app.services.common import batches, insert_each
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +47,15 @@ class NotificationSpec:
     push_title: str  # safe lock-screen title
     push_body: str  # safe lock-screen body
     tenant_id: uuid.UUID | None = None
+    at: datetime = field(default_factory=m.utcnow)
 
 
 async def create_notifications(
     s: AsyncSession, user_ids: list[uuid.UUID], spec: NotificationSpec, push: bool = True
-) -> list[uuid.UUID]:
+) -> dict[uuid.UUID, uuid.UUID]:
     """Insert notifications (skip duplicates) and queue push deliveries.
 
-    Returns ids of users who got a NEW notification (for live fan-out).
+    Returns everyone who got a NEW notification, with its id (for live fan-out).
     """
     if spec.tenant_id and spec.tenant_id != m.PLATFORM_TENANT_ID and spec.category != "account":
         # Whoever the AP removed, or has not approved yet, hears nothing from the workspace.
@@ -61,36 +63,15 @@ async def create_notifications(
         user_ids = list((await s.execute(select(TM.user_id).where(
             TM.tenant_id == spec.tenant_id, TM.status == "active", TM.user_id.in_(user_ids)))).scalars()) if user_ids else []
     if not user_ids:
-        return []
-    now = m.utcnow()
-    rows = [
-        {
-            "id": uuid.uuid4(),
-            "user_id": uid,
-            "tenant_id": spec.tenant_id,
-            "category": spec.category,
-            "event_type": spec.event_type,
-            "title": spec.title,
-            "body": spec.body,
-            "link": spec.link,
-            "dedupe_key": spec.dedupe_key,
-            "created_at": now,
-        }
-        for uid in set(user_ids)
-    ]
-    inserted = (
-        await s.execute(
-            pg_insert(m.Notification)
-            .values(rows)
-            .on_conflict_do_nothing(constraint="uq_notification_dedupe")
-            .returning(m.Notification.id, m.Notification.user_id)
-        )
-    ).all()
-    if not inserted or not push or not get_settings().push_enabled:
-        return [u for _, u in inserted]
+        return {}
+    now, N = m.utcnow(), m.Notification
+    same = {"tenant_id": spec.tenant_id, "category": spec.category, "event_type": spec.event_type, "title": spec.title, "body": spec.body,
+            "link": spec.link, "dedupe_key": spec.dedupe_key, "created_at": spec.at}
+    new = await insert_each(s, N, "user_id", set(user_ids), same, "uq_notification_dedupe")
+    if not new or not push or not get_settings().push_enabled:
+        return new
 
-    new_user_ids = [u for _, u in inserted]
-    notif_by_user = {u: n for n, u in inserted}
+    new_user_ids = list(new)
     pref_field = PREF_FIELD.get(spec.category)
     prefs = {
         p.user_id: p
@@ -111,7 +92,7 @@ async def create_notifications(
         deliveries.append(
             {
                 "id": uuid.uuid4(),
-                "notification_id": notif_by_user[d.user_id],
+                "notification_id": new[d.user_id],
                 "device_id": d.id,
                 "user_id": d.user_id,
                 "channel": "webpush",
@@ -121,9 +102,9 @@ async def create_notifications(
                 "created_at": now,
             }
         )
-    if deliveries:
-        await s.execute(pg_insert(m.NotificationDelivery).values(deliveries).on_conflict_do_nothing())
-    return new_user_ids
+    for part in batches(deliveries):
+        await s.execute(pg_insert(m.NotificationDelivery).values(part).on_conflict_do_nothing())
+    return new
 
 
 MAX_PUSH_ATTEMPTS = 5

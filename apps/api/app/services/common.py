@@ -2,16 +2,52 @@
 from __future__ import annotations
 
 from collections import deque
+import gzip
+import json
 import secrets
 import threading
 import time
 from typing import Any
 import uuid
 
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from fastapi import Request, Response
+from sqlalchemy import cast, func, literal, select
+from sqlalchemy.dialects.postgresql import ARRAY, UUID, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
+
+
+def plain_json(request: Request, data: Any) -> Response:
+    """An answer that is made of plain values already. Skips FastAPI's inspection of every value, which costs more than the reading itself."""
+    body = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode()
+    if len(body) < 2000 or "gzip" not in request.headers.get("accept-encoding", ""):
+        return Response(body, media_type="application/json")
+    return Response(gzip.compress(body, 3), media_type="application/json", headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+
+
+def batches(rows: list, size: int = 1000):
+    """PostgreSQL takes at most 32,767 values in one statement."""
+    for i in range(0, len(rows), size):
+        yield rows[i:i + size]
+
+
+async def insert_each(s: AsyncSession, table, column: str, values, same: dict, unique: str) -> dict[uuid.UUID, uuid.UUID]:
+    """One row for each id in `values`, all with the `same` other values. Rows that exist already are left alone.
+
+    Two lists go to the database instead of a value for every cell: 1,000 rows cost about as much as ten.
+    Returns {value: id of its new row}.
+    """
+    T = table.__table__
+    values = list(values)
+    if not values:
+        return {}
+    lists = select(func.unnest(cast([uuid.uuid4() for _ in values], ARRAY(UUID(as_uuid=True)))).label("id"),
+                   func.unnest(cast(values, ARRAY(UUID(as_uuid=True)))).label("v")).subquery()
+    names = ["id", column, *same]
+    rows = select(lists.c.id, lists.c.v, *(literal(v, T.c[k].type).label(k) for k, v in same.items()))
+    done = await s.execute(pg_insert(T).from_select(names, rows).on_conflict_do_nothing(constraint=unique).returning(T.c[column], T.c.id))
+    return {v: i for v, i in done.all()}
 
 
 class RateLimiter:

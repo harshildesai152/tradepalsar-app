@@ -182,8 +182,8 @@ class TenantMember(Base):
 
     __tablename__ = "tenant_members"
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = _fk("tenants.id", ondelete="CASCADE")
-    user_id: Mapped[uuid.UUID] = _fk("users.id", ondelete="CASCADE")
+    tenant_id: Mapped[uuid.UUID] = _fk("tenants.id", ondelete="CASCADE", index=False)
+    user_id: Mapped[uuid.UUID] = _fk("users.id", ondelete="CASCADE", index=False)
     role: Mapped[str] = mapped_column(String(16))  # owner|staff|client
     status: Mapped[str] = mapped_column(String(16), default="active")  # pending|active|suspended
     can_publish: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -247,7 +247,7 @@ class GroupMember(Base):
     __tablename__ = "group_members"
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _fk("tenants.id", ondelete="CASCADE")
-    group_id: Mapped[uuid.UUID] = _fk("client_groups.id", ondelete="CASCADE")
+    group_id: Mapped[uuid.UUID] = _fk("client_groups.id", ondelete="CASCADE", index=False)
     user_id: Mapped[uuid.UUID] = _fk("users.id", ondelete="CASCADE")
     added_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = _ts()
@@ -359,7 +359,7 @@ class SignalVersion(Base):
     __tablename__ = "signal_versions"
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _fk("tenants.id")
-    signal_id: Mapped[uuid.UUID] = _fk("signals.id")
+    signal_id: Mapped[uuid.UUID] = _fk("signals.id", index=False)
     version: Mapped[int] = mapped_column(Integer)
     entry_low: Mapped[Decimal] = mapped_column(Numeric(14, 2))
     entry_high: Mapped[Decimal] = mapped_column(Numeric(14, 2))
@@ -390,9 +390,9 @@ class SignalRecipient(Base):
 
     __tablename__ = "signal_recipients"
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = _fk("tenants.id")  # the recipient's tenant
-    signal_id: Mapped[uuid.UUID] = _fk("signals.id")
-    user_id: Mapped[uuid.UUID] = _fk("users.id")
+    tenant_id: Mapped[uuid.UUID] = _fk("tenants.id", index=False)  # the recipient's tenant
+    signal_id: Mapped[uuid.UUID] = _fk("signals.id", index=False)
+    user_id: Mapped[uuid.UUID] = _fk("users.id", index=False)
     published_at: Mapped[datetime] = _ts()
     dispatched_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     delivered_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
@@ -474,7 +474,7 @@ class ConversationMember(Base):
 class Message(Base):
     __tablename__ = "messages"
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = _fk("tenants.id")
+    tenant_id: Mapped[uuid.UUID] = _fk("tenants.id", index=False)
     conversation_id: Mapped[uuid.UUID] = _fk("conversations.id", index=False)
     sender_id: Mapped[uuid.UUID] = _fk("users.id", index=False)
     client_msg_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -486,6 +486,7 @@ class Message(Base):
     pinned_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = _ts()
     __table_args__ = (
+        Index("ix_messages_time", "created_at", postgresql_using="brin"),
         Index("ix_messages_conv_time", "conversation_id", "created_at", "id"),
         UniqueConstraint("conversation_id", "sender_id", "client_msg_id", name="uq_message_client_id"),
     )
@@ -619,7 +620,7 @@ class AuditLog(Base):
 
     __tablename__ = "audit_logs"
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     actor_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     action: Mapped[str] = mapped_column(String(64))
@@ -628,7 +629,7 @@ class AuditLog(Base):
     data: Mapped[dict | None] = mapped_column(Json, nullable=True)
     ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = _ts()
-    __table_args__ = (Index("ix_audit_time", "created_at"),)
+    __table_args__ = (Index("ix_audit_time", "created_at"), Index("ix_audit_tenant_time", "tenant_id", "created_at"))
 
 
 class Consent(Base):

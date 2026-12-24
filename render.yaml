@@ -10,7 +10,7 @@ services:
     region: singapore
     buildCommand: pip install -r requirements.txt
     preDeployCommand: alembic upgrade head
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws-max-size 65536 --proxy-headers --forwarded-allow-ips='*'
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --timeout-keep-alive 75 --ws-per-message-deflate false --ws-max-size 65536 --proxy-headers --forwarded-allow-ips='*'
     healthCheckPath: /api/health
     numInstances: 1          # realtime fan-out is in-process; keep one instance until a shared bus is added
     envVars:

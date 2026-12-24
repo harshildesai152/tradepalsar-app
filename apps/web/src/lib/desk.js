@@ -2,7 +2,7 @@
 
 import { api, get, patch, post, put } from "./api";
 import { smaller } from "./image";
-import { isConnected, keepConnected, listen, watchConnection } from "./realtime";
+import { isConnected, keepConnected, listen, send, watchConnection } from "./realtime";
 
 /**
  * Connects <TradePulsar> to the API. `send(action)` calls the matching endpoint, then returns the
@@ -34,6 +34,7 @@ function toInstruments({ underlyings, shares }) {
 /** onDenied: called when the server says that this account has no access any more */
 export function createDesk(app, myId, onDenied) {
   const seen = { messages: new Map(), trades: new Map(), channels: new Map(), clients: new Map(), convos: new Map(), aps: new Map() };
+  const keyOf = (ref) => (ref.channelId ? `c:${ref.channelId}` : `d:${ref.clientId || myId}`);
   const conversations = new Map(); // "c:<channel>" or "d:<client>" -> conversation id
   const publishKeys = new Map(); // same trade tapped again -> same key, so it is published once
 
@@ -43,6 +44,7 @@ export function createDesk(app, myId, onDenied) {
       if (data.full?.includes(k)) seen[k].clear();
       data[k].forEach((x) => seen[k].set(x.id, x));
     });
+    (data.messages || []).forEach((x) => conversations.set(keyOf(x), x.cid));
     return data;
   };
   // Reads run one after another. Side by side, a slow older answer could arrive last and undo a newer one.
@@ -59,10 +61,17 @@ export function createDesk(app, myId, onDenied) {
     marketAt = Date.now();
     return { holidays: days.closed, openDays: days.open, instruments: list && toInstruments(list) };
   };
-  const read = (...parts) => inOrder(async () => remember(await get(`/api/desk/state?parts=${parts.join(",")}`)));
+  // A client's trades: all of them once, then only what changed since.
+  let tradesAt = 0;
+  const read = (...parts) => inOrder(async () => {
+    const since = app === "client" && tradesAt && parts.includes("trades") ? `&since=${tradesAt}` : "";
+    const data = remember(await get(`/api/desk/state?parts=${parts.join(",")}${since}`));
+    if (data.trades) tradesAt = data.at;
+    return data;
+  });
   const refQuery = (ref) => (ref.channelId ? `channel_id=${ref.channelId}` : ref.clientId && ref.clientId !== myId ? `client_id=${ref.clientId}` : "");
   const conversation = async (ref) => {
-    const key = ref.channelId ? `c:${ref.channelId}` : `d:${ref.clientId || myId}`;
+    const key = keyOf(ref);
     if (!conversations.has(key)) conversations.set(key, (await get(`/api/desk/conversation?${refQuery(ref)}`)).conversation_id);
     return conversations.get(key);
   };
@@ -144,6 +153,7 @@ export function createDesk(app, myId, onDenied) {
       });
       await Promise.all([...groups.values()].map(async ({ ref, at }) => {
         const id = await conversation(ref);
+        if (a.field === "delivered" && isConnected()) { send({ type: "chat.delivered", conversation_id: id }); return; }
         await (a.field === "read" ? post(`/api/chat/conversations/${id}/read`, { up_to: iso(at + 1) }) : post(`/api/chat/conversations/${id}/delivered`));
       }));
       const mark = (m) => ({ ...m, delivered: [...new Set([...m.delivered, myId])], read: a.field === "read" ? [...new Set([...m.read, myId])] : m.read });
@@ -188,7 +198,17 @@ export function createDesk(app, myId, onDenied) {
   const openBlob = async (path) => URL.createObjectURL(await (await api(path, { raw: true })).blob());
 
   return {
-    async load() {
+    async load(tries = 6) {
+      try {
+        return await this.loadOnce();
+      } catch (e) {
+        // Right after a restart, or when everyone opens the app at 9:15, the server may ask for a moment.
+        if (e?.status === 401 || e?.status === 403 || tries <= 1) throw e;
+        await new Promise((done) => setTimeout(done, 1000 + Math.random() * 1500 * (7 - tries)));
+        return this.load(tries - 1);
+      }
+    },
+    async loadOnce() {
       if (app === "review") return read("aps");
       const [data, days] = await Promise.all([read(...LIVE.ap, "messages"), market().catch(() => null)]);
       return days ? { ...data, market: days } : data;
@@ -236,18 +256,27 @@ export function createDesk(app, myId, onDenied) {
         const next = stopped ? null : await market().catch(() => null);
         if (next && !stopped) cb({ market: next });
       }, wait);
+      // Events that everyone gets at the same moment carry what changed, so nobody has to ask for it.
+      const show = (d, ...otherwise) => {
+        if (!d.patch) { want(...otherwise); return; }
+        inOrder(async () => remember(d.patch)).then((data) => !stopped && cb(data));
+        if (app === "client" && d.patch.trades) send({ type: "signal.delivered", ids: d.patch.trades.map((t) => t.id) });
+      };
+      // For the few that do not: everyone asks at a moment of their own.
+      const soon = (list, conv, { spread = 0 }) => setTimeout(() => !stopped && want(list, conv), Math.random() * 1000 * spread);
       const undo = [
         keepConnected(),
-        listen("connected", () => { want(all); if (marketAt && Date.now() - marketAt > 6 * 3600e3) renewMarket(0); }),
+        listen("connected", (d) => { want(all, null, 250 + Math.random() * 1000 * d.spread); if (marketAt && Date.now() - marketAt > 6 * 3600e3) renewMarket(0); }),
         listen("market.changed", () => renewMarket(Math.random() * 20000)), // everyone gets this at once: spread the answers
-        listen("message.new", (d) => want(["notices"], d.conversation_id)),
+        listen("message.new", (d) => show(d, ["notices"], d.conversation_id)),
         listen("message.read", (d) => want([], d.conversation_id, 1500)),
-        listen("message.pinned", (d) => want([], d.conversation_id)),
-        listen("signal.new", () => want(["trades", "messages", "notices"])),
-        listen("signal.updated", () => want(["trades", "messages", "notices"])),
+        listen("message.pinned", (d) => soon([], d.conversation_id, d)),
+        listen("signal.new", (d) => show(d, ["trades", "messages", "notices"])),
+        listen("signal.updated", (d) => show(d, ["trades", "messages", "notices"])),
+        listen("desk.patch", (d) => show(d, ["trades", "messages"])),
         listen("desk.refresh", (d) => want(d.parts)),
         listen("notification.new", () => want(all)),
-        listen("announcement.new", () => want(["notices"])),
+        listen("announcement.new", (d) => soon(["notices"], null, d)),
         listen("access.changed", () => want(["aps"])), // the answer shows at once whether this device may still read
       ];
       const poll = setInterval(() => { if (!isConnected() && !document.hidden) want(all); }, POLL_MS);

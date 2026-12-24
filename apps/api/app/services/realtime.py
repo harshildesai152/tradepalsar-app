@@ -11,9 +11,10 @@ pub/sub channel behind `publish_to_users` (same call sites).
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+from collections import defaultdict, deque
 import json
 import logging
+import time
 from typing import Any
 import uuid
 
@@ -24,10 +25,25 @@ MAX_SOCKETS = 12  # per person: phones, tabs
 AT_ONCE = 200
 
 
+def spread(people: int) -> float:
+    """Seconds over which this many apps should ask, when an event does not carry the answer itself."""
+    return round(min(20.0, people * 0.02), 1) if people > 50 else 0.0
+
+
 class ConnectionManager:
     def __init__(self) -> None:
         self._sockets: dict[uuid.UUID, dict[WebSocket, None]] = defaultdict(dict)  # in the order they came
         self._lock = asyncio.Lock()
+        self._came: deque[float] = deque()
+
+    def rush(self) -> float:
+        """Seconds over which the apps that connect now should spread their first question. After a restart everyone
+        comes back at the same moment; on a normal day this is almost nothing."""
+        now = time.monotonic()
+        while self._came and self._came[0] < now - 10:
+            self._came.popleft()
+        self._came.append(now)
+        return round(min(60.0, len(self._came) * 0.06), 1) if len(self._came) > 20 else 0.0
 
     async def add(self, user_id: uuid.UUID, ws: WebSocket) -> None:
         async with self._lock:
@@ -57,12 +73,17 @@ class ConnectionManager:
     async def publish_to_users(self, user_ids, event: str, data: dict[str, Any]) -> int:
         """Send to every open socket of each user. Returns sockets reached."""
         message = json.dumps({"event": event, "data": data}, default=str)
-        targets: list[tuple[uuid.UUID, WebSocket]] = []
-        async with self._lock:
-            for uid in set(user_ids):
-                for ws in self._sockets.get(uid, ()):  # copy under lock
-                    targets.append((uid, ws))
-        async def send(uid: uuid.UUID, ws: WebSocket) -> bool:
+        return await self._send({uid: message for uid in user_ids})
+
+    async def publish_each(self, event: str, data: dict[uuid.UUID, dict[str, Any]]) -> int:
+        """The same event with something of their own for each person."""
+        return await self._send({uid: json.dumps({"event": event, "data": d}, default=str) for uid, d in data.items() if self.is_online(uid)})
+
+    async def _send(self, messages: dict[uuid.UUID, str]) -> int:
+        async with self._lock:  # copy under lock
+            targets = [(uid, ws, message) for uid, message in messages.items() for ws in self._sockets.get(uid, ())]
+
+        async def send(uid: uuid.UUID, ws: WebSocket, message: str) -> bool:
             try:
                 await asyncio.wait_for(ws.send_text(message), timeout=5)
                 return True
@@ -75,7 +96,7 @@ class ConnectionManager:
         # Side by side: a phone with a bad connection must not hold up everyone after it.
         reached = 0
         for i in range(0, len(targets), AT_ONCE):
-            reached += sum(await asyncio.gather(*(send(uid, ws) for uid, ws in targets[i:i + AT_ONCE])))
+            reached += sum(await asyncio.gather(*(send(*t) for t in targets[i:i + AT_ONCE])))
         return reached
 
     @staticmethod

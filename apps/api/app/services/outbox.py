@@ -23,10 +23,10 @@ from sqlalchemy.orm import Session
 from app import models as m
 from app.config import get_settings
 from app.db import RLSContext, session_for
-from app.services import email, notify, signals as signal_svc, storage
+from app.services import email, live, notify, signals as signal_svc, storage
 from app.services.chat import broker_side_ids, link_to, member_ids
 from app.services.common import enqueue
-from app.services.realtime import manager
+from app.services.realtime import manager, spread
 
 logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 8
@@ -64,16 +64,21 @@ async def handle_signal_published(s, payload: dict) -> None:
                             data={"recipients": len(recips)}))
     title = f"{sig.direction} {signal_svc.label_of(sig)}"
     entry = str(sig.entry_low) if sig.entry_low == sig.entry_high else f"{sig.entry_low}–{sig.entry_high}"
-    await notify.create_notifications(s, recips, notify.NotificationSpec(
+    spec = notify.NotificationSpec(
         category="signal", event_type="NEW_SIGNAL", title=f"New trade: {title}",
         body=f"Entry {entry}, stop loss {sig.stop_loss}, from {pub}",
         link=f"/open?trade={sig.id}", dedupe_key=f"signal:{sig.id}:v1",
         push_title="New trade", push_body="Open Trade Pulsar to view it.", tenant_id=sig.tenant_id,
-    ))
-    team = await broker_side_ids(s, sig.tenant_id)
+    )
+    told = await notify.create_notifications(s, recips, spec)
+    await _show_trade(s, sig, recips, payload.get("cards"), spec, told, "signal.new", _signal_dto(sig, pub))
+
+
+async def _show_trade(s, sig: m.Signal, recips: list, cards: str | None, spec, told: dict, event_type: str, data: dict) -> None:
+    patches, team = await live.trade_patches(s, sig, recips, cards, spec, told)
     await s.commit()
-    await manager.publish_to_users(recips, "signal.new", _signal_dto(sig, pub))
-    await manager.publish_to_users(team, "desk.refresh", {"parts": ["trades", "messages", "channels"]})
+    await manager.publish_each(event_type, {u: {**data, "patch": p} for u, p in patches.items() if u not in team})
+    await manager.publish_each("desk.patch", {u: {"patch": patches[u]} for u in team})
 
 
 async def handle_signal_changed(s, event_type: str, payload: dict) -> None:
@@ -102,15 +107,13 @@ async def handle_signal_changed(s, event_type: str, payload: dict) -> None:
         "SIGNAL_CANCELLED": "cancel", "SIGNAL_EXPIRED": "expired",
     }.get(event_type, f"v{payload.get('version')}" if "version" in payload else f"outcome:{payload.get('seq')}")
     # Expiry is informational: in-app only, no push.
-    await notify.create_notifications(s, recips, notify.NotificationSpec(
+    spec = notify.NotificationSpec(
         category=category, event_type=event_type, title=label, body=body, link=f"/open?trade={sig.id}",
         dedupe_key=f"signal:{sig.id}:{key_suffix}", push_title=label, push_body="Open Trade Pulsar to view the change.",
         tenant_id=sig.tenant_id,
-    ), push=event_type != "SIGNAL_EXPIRED")
-    team = await broker_side_ids(s, sig.tenant_id)
-    await s.commit()
-    await manager.publish_to_users(team, "desk.refresh", {"parts": ["trades", "messages"]})
-    await manager.publish_to_users(recips, "signal.updated", {**_signal_dto(sig, pub), "change": event_type, "label": label})
+    )
+    told = await notify.create_notifications(s, recips, spec, push=event_type != "SIGNAL_EXPIRED")
+    await _show_trade(s, sig, recips, payload.get("cards"), spec, told, "signal.updated", {**_signal_dto(sig, pub), "change": event_type, "label": label})
 
 
 async def handle_message_created(s, payload: dict) -> None:
@@ -119,7 +122,8 @@ async def handle_message_created(s, payload: dict) -> None:
         return
     conv = await s.get(m.Conversation, msg.conversation_id)
     sender = await s.get(m.User, msg.sender_id)
-    members = [u for u in await member_ids(s, conv.id) if u != msg.sender_id]
+    everyone = await member_ids(s, conv.id)
+    members = [u for u in everyone if u != msg.sender_id]
     data = {"conversation_id": str(conv.id), "message_id": str(msg.id)}
     online = [u for u in members if manager.is_online(u)]
     offline = [u for u in members if u not in online]
@@ -131,15 +135,18 @@ async def handle_message_created(s, payload: dict) -> None:
     for_team = sender.full_name if sender else "Someone"
     for_clients = (await s.get(m.Tenant, conv.tenant_id)).name if msg.sender_id in team else "A member"
     where = f" in {conv.title}" if conv.kind != "direct" and conv.title else ""
-    told = members if important else offline
-    for people, who in (([u for u in told if u in team], for_team), ([u for u in told if u not in team], for_clients)):
-        await notify.create_notifications(s, people, notify.NotificationSpec(
+    tell = members if important else offline
+    told = []
+    for people, who in (([u for u in tell if u in team], for_team), ([u for u in tell if u not in team], for_clients)):
+        spec = notify.NotificationSpec(
             category="announcement" if important else "message", event_type=event_type, title=f"{who}{where}"[:160], body=(msg.body or "Sent an attachment")[:140],
             link=link_to(conv), dedupe_key=f"message:{msg.id}" if important else f"conv:{conv.id}:unread:{msg.created_at.strftime('%Y%m%d%H')}",
             push_title="New announcement" if important else "New message", push_body="Open Trade Pulsar to read it.", tenant_id=conv.tenant_id,
-        ))
+        )
+        told.append((spec, await notify.create_notifications(s, people, spec)))
+    patches = await live.message_patches(s, msg, conv, everyone, told) if conv.kind in ("direct", "group") else {u: None for u in members}
     await s.commit()
-    await manager.publish_to_users(members, "message.new", data)
+    await manager.publish_each("message.new", {u: {**data, "patch": p} for u, p in patches.items()})
 
 
 async def handle_announcement(s, payload: dict) -> None:
@@ -153,7 +160,7 @@ async def handle_announcement(s, payload: dict) -> None:
         push_body="Open Trade Pulsar to read it.", tenant_id=ann.tenant_id,
     ))
     await s.commit()
-    await manager.publish_to_users(users, "announcement.new", {"id": str(ann.id), "title": ann.title})
+    await manager.publish_to_users(users, "announcement.new", {"id": str(ann.id), "title": ann.title, "spread": spread(len(users))})
 
 
 async def handle_email(s, payload: dict) -> None:

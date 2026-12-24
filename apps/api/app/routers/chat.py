@@ -1,7 +1,7 @@
 """Trade Chat REST API. Live delivery happens over /ws; this API is the source of truth."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import re
 import uuid
@@ -17,7 +17,7 @@ from app.db import RLSContext, elevated, session_for
 from app.deps import Principal, api_error, db_for, require_member
 from app.services.chat import broker_side_ids, get_or_create_direct, member_ids, require_membership
 from app.services.common import RateLimiter, enqueue, page_limit
-from app.services.realtime import manager
+from app.services.realtime import manager, spread
 from app.services.storage import make_room
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -252,7 +252,12 @@ async def mark_read(conv_id: uuid.UUID, body: ReadIn, p: Principal = Depends(req
         member.last_delivered_at = ts
     await s.commit()
     async with elevated(s):  # a client cannot see the other members; this list only decides which sockets to tell
-        others = [u for u in await member_ids(s, conv.id) if u != p.user_id]
+        if p.is_client:  # only the AP sees who has read. Telling 1,000 clients about each other would be a million events.
+            others = await broker_side_ids(s, conv.tenant_id)
+        else:  # in a channel, only those who asked something there lately want to know that the AP has seen it
+            writers = select(m.Message.sender_id).where(m.Message.conversation_id == conv.id, m.Message.created_at > ts - timedelta(days=2))
+            wrote = set((await s.execute(writers.distinct())).scalars()) if conv.kind == "group" else None
+            others = [u for u in await member_ids(s, conv.id) if u != p.user_id and (wrote is None or u in wrote)]
     await manager.publish_to_users(others, "message.read", {"conversation_id": str(conv.id), "user_id": str(p.user_id),
                                                             "up_to": member.last_read_at})
     return {"ok": True}
@@ -278,7 +283,9 @@ async def pin(conv_id: uuid.UUID, msg_id: uuid.UUID, pinned: bool = True, p: Pri
         raise api_error(404, "NOT_FOUND", "Message not found.")
     msg.pinned_at, msg.pinned_by = (m.utcnow(), p.user_id) if pinned else (None, None)
     await s.commit()
-    await manager.publish_to_users(await member_ids(s, conv.id), "message.pinned", {"conversation_id": str(conv.id), "message_id": str(msg.id), "pinned": pinned})
+    members = await member_ids(s, conv.id)
+    await manager.publish_to_users(members, "message.pinned", {"conversation_id": str(conv.id), "message_id": str(msg.id), "pinned": pinned,
+                                                               "spread": spread(len(members))})
     return {"ok": True}
 
 

@@ -258,3 +258,23 @@ async def test_clean_up_keeps_records(client):
         assert await n(m.AttachmentBlob) == 2, "the unused file's contents went with it"
         assert await n(m.Message) == 1 and await n(m.AuditLog) == before and await n(m.Consent) > 0
     assert (await broker.get("/api/auth/me")).status_code == 200, "people stay signed in"
+
+
+async def test_old_notices_go_sooner_when_room_is_short(client, monkeypatch):
+    admin = await make_admin(client)
+    now, N = m.utcnow(), m.Notification
+    async with session_for(SYSTEM) as s:
+        for category, days in (("signal", 40), ("signal_update", 10), ("message", 1), ("account", 40), ("account", 400)):
+            s.add(N(user_id=admin.user_id, category=category, event_type="X", title=f"{category} {days}", dedupe_key=f"{category}{days}",
+                    created_at=now - timedelta(days=days)))
+        await s.commit()
+
+    async def left():
+        async with session_for(SYSTEM) as s:
+            return set((await s.execute(select(N.title).where(N.event_type == "X"))).scalars())
+    monkeypatch.setattr(storage, "_measured", (time.monotonic(), 100 * storage.MB))
+    await storage.clean_up()
+    assert await left() == {"signal_update 10", "message 1", "account 40"}
+    monkeypatch.setattr(storage, "_measured", (time.monotonic(), 700 * storage.MB))
+    await storage.clean_up()
+    assert await left() == {"message 1", "account 40"}

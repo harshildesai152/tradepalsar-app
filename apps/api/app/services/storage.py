@@ -10,7 +10,7 @@ import logging
 import time
 import uuid
 
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,3 +76,15 @@ async def clean_up() -> None:
         ):
             await s.execute(stmt)
         await s.commit()
+        size, limit = await database_bytes(s), get_settings().database_size_limit_mb * MB
+        N = m.Notification
+        # A notice only points to a trade, a message or a decision, which all stay. With many clients notices are
+        # the largest table by far: every trade adds one for each client. When room gets short, they go sooner.
+        days = 30 if size < 0.6 * limit else 7
+        many = N.category.in_(("signal", "signal_update", "signal_cancel", "message"))
+        while True:  # in portions, so no statement runs long
+            gone = await s.execute(delete(N).where(N.id.in_(select(N.id).where(or_(
+                and_(many, N.created_at < old(days=days)), N.created_at < old(days=365))).limit(20000))))
+            await s.commit()
+            if gone.rowcount < 20000:
+                break

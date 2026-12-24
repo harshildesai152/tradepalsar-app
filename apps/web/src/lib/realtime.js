@@ -101,7 +101,7 @@ function connect() {
       setState("online");
       clearInterval(pingTimer);
       pingTimer = setInterval(() => ping(8000), 25000);
-      emit("connected", { reconnect: wasReconnect });
+      emit("connected", { reconnect: wasReconnect, spread: msg.data?.spread || 0 });
       return;
     }
     if (msg.event !== "pong") emit(msg.event, msg.data);

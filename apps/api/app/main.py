@@ -15,7 +15,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from app.config import get_settings
 from app.db import UnsafeDatabase, check_database, database_is_away, reset_engine
 from app.routers import admin, auth, broker, chat, desk, market, notifications, signals, verification, ws
-from app.services import accounts, outbox, reference
+from app.services import accounts, outbox, receipts, reference
 
 logger = logging.getLogger("tradepulsar")
 
@@ -73,6 +73,7 @@ async def lifespan(app: FastAPI):
     outbox.wake()
     if tasks:
         await asyncio.wait(tasks, timeout=5)
+    await receipts.flush()
     await reset_engine()
 
 

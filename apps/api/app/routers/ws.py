@@ -7,12 +7,10 @@ import json
 import uuid
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from sqlalchemy import update
 
-from app import models as m
-from app.db import session_for
 from app.deps import load_principal
 from app.security import decode_token
+from app.services import receipts
 from app.services.realtime import manager
 
 router = APIRouter()
@@ -38,7 +36,7 @@ async def websocket(ws: WebSocket):
 
     uid = principal.user_id
     await manager.add(uid, ws)
-    await ws.send_text(json.dumps({"event": "ready", "data": {"user_id": str(uid)}}))
+    await ws.send_text(json.dumps({"event": "ready", "data": {"user_id": str(uid), "spread": manager.rush()}}))
     try:
         while True:
             raw = await asyncio.wait_for(ws.receive_text(), timeout=75)  # client pings every 25s
@@ -51,18 +49,9 @@ async def websocket(ws: WebSocket):
                 await ws.send_text('{"event":"pong","data":{}}')
             elif kind == "signal.delivered" and principal.is_client:
                 ids = [uuid.UUID(x) for x in msg.get("ids", [])[:50]]
-                async with session_for(principal.rls()) as s:
-                    await s.execute(update(m.SignalRecipient).where(
-                        m.SignalRecipient.user_id == uid, m.SignalRecipient.signal_id.in_(ids),
-                        m.SignalRecipient.delivered_at.is_(None)).values(delivered_at=m.utcnow()))
-                    await s.commit()
+                receipts.trades(ids, uid)
             elif kind == "chat.delivered":
-                conv_id = uuid.UUID(msg["conversation_id"])
-                async with session_for(principal.rls()) as s:
-                    await s.execute(update(m.ConversationMember).where(
-                        m.ConversationMember.conversation_id == conv_id, m.ConversationMember.user_id == uid)
-                        .values(last_delivered_at=m.utcnow()))
-                    await s.commit()
+                receipts.chat(uuid.UUID(msg["conversation_id"]), uid)
     except (WebSocketDisconnect, asyncio.TimeoutError):
         pass
     except Exception:

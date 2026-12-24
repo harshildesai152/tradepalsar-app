@@ -6,22 +6,25 @@ display labels or receipt times, only for ids the caller has already been shown.
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from decimal import Decimal
 from urllib.parse import parse_qsl, urlsplit
 import uuid
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, cast, func, or_, select, true
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
 from app.db import elevated
 from app.deps import Principal
-from app.services import permissions as perm
+from app.services import permissions as perm, receipts
 from app.services.signals import label_of, position_of
 
 PARTS = ("aps", "clients", "channels", "trades", "messages", "convos", "notices", "grievances", "audit")
-TRADE_LIMIT, MESSAGE_LIMIT, NOTICE_LIMIT, AUDIT_LIMIT = 400, 1500, 200, 200
+TRADE_LIMIT, MESSAGE_LIMIT, NOTICE_LIMIT, AUDIT_LIMIT = 400, 1500, 100, 200
+PER_CONVERSATION = 40  # the first load; older ones come when a chat is opened or scrolled
 MESSAGE_WINDOW = timedelta(days=60)
 SEGMENT = {"EQUITY": "EQ", "FUTURES": "FUT", "OPTIONS": "OPT"}
 HOLDING = {"INTRADAY": "Intraday", "BTST": "BTST"}
@@ -126,30 +129,53 @@ def _history(events: list[m.SignalEvent], by: str) -> list[dict]:
     return out
 
 
-async def _trades(s: AsyncSession, p: Principal) -> list[dict]:
-    q = select(m.Signal)
+# Finished answers for trades: (last change, name of the AP, dto). Every client of an AP gets the same ones, and
+# most of them never change again. Which trades someone may see is always asked from the database.
+_ready: OrderedDict[uuid.UUID, tuple[datetime, str, dict]] = OrderedDict()
+READY_LIMIT = 4000
+
+
+async def _trades(s: AsyncSession, p: Principal, since: datetime | None = None) -> list[dict]:
+    S, SR = m.Signal, m.SignalRecipient
+    q = select(S.id, S.updated_at).where(S.tenant_id == p.tenant_id)
     if p.is_client:
-        SR = m.SignalRecipient
-        q = q.join(SR, SR.signal_id == m.Signal.id).where(SR.user_id == p.user_id, m.Signal.tenant_id == p.tenant_id)
-    else:
-        q = q.where(m.Signal.tenant_id == p.tenant_id)
-    sigs = (await s.execute(q.order_by(m.Signal.created_at.desc()).limit(TRADE_LIMIT))).scalars().all()
+        q = q.join(SR, SR.signal_id == S.id).where(SR.user_id == p.user_id).add_columns(SR.delivered_at)
+    if since:
+        q = q.where(S.updated_at >= since)
+    rows = (await s.execute(q.order_by(S.created_at.desc()).limit(TRADE_LIMIT))).all()
+    if p.is_client and (new := [r.id for r in rows if r.delivered_at is None]):
+        receipts.trades(new, p.user_id)
+    name = p.tenant_name
+    out = {r.id: x[2] for r in rows if (x := _ready.get(r.id)) and x[0] == r.updated_at and x[1] == name}
+    if missing := [r.id for r in rows if r.id not in out]:
+        sigs = (await s.execute(select(S).where(S.id.in_(missing)))).scalars().all()
+        async with elevated(s):  # events and audience of trades already visible to the caller
+            for sig, dto in zip(sigs, await trade_dtos(s, sigs) if sigs else []):
+                out[sig.id] = dto
+                _ready[sig.id] = (sig.updated_at, name, dto)
+    for r in rows:
+        if r.id in _ready:
+            _ready.move_to_end(r.id)
+    while len(_ready) > READY_LIMIT:
+        _ready.popitem(last=False)
+    return [out[r.id] for r in rows if r.id in out]
+
+
+async def trade_dtos(s: AsyncSession, sigs: list[m.Signal]) -> list[dict]:
+    """Trades of one AP the way the apps show them: the same for the AP and for every client who got them."""
     ids = [x.id for x in sigs]
-    if not ids:
-        return []
-    async with elevated(s):  # events and audience of trades already visible to the caller
-        outcomes: dict[uuid.UUID, list] = {}
-        for o in (await s.execute(select(m.SignalOutcome).where(m.SignalOutcome.signal_id.in_(ids)))).scalars():
-            outcomes.setdefault(o.signal_id, []).append(o)
-        events: dict[uuid.UUID, list] = {}
-        for e in (await s.execute(select(m.SignalEvent).where(m.SignalEvent.signal_id.in_(ids), m.SignalEvent.event_type.in_(_EVENT))
-                                    .order_by(m.SignalEvent.created_at))).scalars():
-            events.setdefault(e.signal_id, []).append(e)
-        groups: dict[uuid.UUID, list[str]] = {}
-        for sid, gid in (await s.execute(select(m.SignalAudience.signal_id, m.SignalAudience.group_id).where(
-                m.SignalAudience.signal_id.in_(ids), m.SignalAudience.group_id.is_not(None)))).all():
-            groups.setdefault(sid, []).append(str(gid))
-        name = (await s.get(m.Tenant, p.tenant_id)).name
+    outcomes: dict[uuid.UUID, list] = {}
+    for o in (await s.execute(select(m.SignalOutcome).where(m.SignalOutcome.signal_id.in_(ids)))).scalars():
+        outcomes.setdefault(o.signal_id, []).append(o)
+    events: dict[uuid.UUID, list] = {}
+    for e in (await s.execute(select(m.SignalEvent).where(m.SignalEvent.signal_id.in_(ids), m.SignalEvent.event_type.in_(_EVENT))
+                                .order_by(m.SignalEvent.created_at))).scalars():
+        events.setdefault(e.signal_id, []).append(e)
+    groups: dict[uuid.UUID, list[str]] = {}
+    for sid, gid in (await s.execute(select(m.SignalAudience.signal_id, m.SignalAudience.group_id).where(
+            m.SignalAudience.signal_id.in_(ids), m.SignalAudience.group_id.is_not(None)))).all():
+        groups.setdefault(sid, []).append(str(gid))
+    name = (await s.get(m.Tenant, sigs[0].tenant_id)).name
     out = []
     for x in sigs:
         pos = position_of(outcomes.get(x.id, []))
@@ -180,7 +206,18 @@ async def conversations_for(s: AsyncSession, p: Principal) -> list[tuple[m.Conve
         CM.removed_at.is_(None), C.kind.in_(("group", "direct")), C.tenant_id == p.tenant_id))).all()]
 
 
-async def _direct_clients(convs: list[m.Conversation]) -> dict[uuid.UUID, str]:
+def message_dto(x: m.Message, conv: m.Conversation, sender: str, att: m.MessageAttachment | None) -> dict:
+    """A message nobody has read yet. `sender`: the AP's id for the whole team, a client's id, or "member"."""
+    dto = {"id": str(x.id), "cid": str(x.conversation_id), "apId": str(x.tenant_id), "from": sender, "at": ms(x.created_at), "text": x.body, "pinned": x.pinned_at is not None,
+           "kind": {"signal": "trade", "system": "update"}.get(x.kind, x.kind), "tradeId": str(x.signal_id) if x.signal_id else None,
+           "replyTo": str(x.reply_to_id) if x.reply_to_id else None, "image": None, "read": [], "delivered": []}
+    dto |= {"channelId": str(conv.group_id)} if conv.kind == "group" else {"clientId": (conv.direct_key or "").rsplit(":", 1)[-1]}
+    if att is not None:
+        dto["file"] = {"id": str(att.id), "name": att.filename, "image": att.content_type.startswith("image/")}
+    return dto
+
+
+def _direct_clients(convs: list[m.Conversation]) -> dict[uuid.UUID, str]:
     return {c.id: c.direct_key.rsplit(":", 1)[-1] for c in convs if c.kind == "direct" and c.direct_key}
 
 
@@ -192,8 +229,13 @@ async def messages(s: AsyncSession, p: Principal, conv_id: uuid.UUID | None = No
     convs = {c.id: c for c, _ in pairs}
     mine = {c.id: cm for c, cm in pairs}
     M = m.Message
-    q = select(M).where(M.conversation_id.in_(convs))
-    q = q.where(M.created_at < before) if before else q.where(M.created_at >= m.utcnow() - MESSAGE_WINDOW)
+    if before:
+        q = select(M).where(M.conversation_id.in_(convs), M.created_at < before)
+    else:  # the newest few of each conversation, so a busy channel does not push the private chats out
+        ids = select(func.unnest(cast(list(convs), ARRAY(UUID(as_uuid=True)))).label("id")).subquery()
+        newest = select(M.id).where(M.conversation_id == ids.c.id, M.created_at >= m.utcnow() - MESSAGE_WINDOW).order_by(
+            M.created_at.desc(), M.id.desc()).limit(PER_CONVERSATION).correlate(ids).lateral()
+        q = select(M).where(M.id.in_(select(newest.c.id).select_from(ids).join(newest, true())))
     rows = list(reversed((await s.execute(q.order_by(M.created_at.desc(), M.id.desc()).limit(limit))).scalars().all()))
     if not rows:
         return []
@@ -226,7 +268,7 @@ async def messages(s: AsyncSession, p: Principal, conv_id: uuid.UUID | None = No
             v.sort()
     ap, me = str(p.tenant_id), str(p.user_id)
     viewer = ap if p.is_broker else me
-    direct = await _direct_clients(list(convs.values()))
+    direct = _direct_clients(list(convs.values()))
     out = []
     for x in rows:
         cid, conv = x.conversation_id, convs[x.conversation_id]
@@ -234,12 +276,7 @@ async def messages(s: AsyncSession, p: Principal, conv_id: uuid.UUID | None = No
         sender = ap if from_team else str(x.sender_id) if p.is_broker or x.sender_id == p.user_id else "member"
         last = mine[cid].last_read_at
         seen = last is not None and last >= x.created_at
-        dto = {"id": str(x.id), "apId": ap, "from": sender, "at": ms(x.created_at), "text": x.body, "pinned": x.pinned_at is not None,
-               "kind": {"signal": "trade", "system": "update"}.get(x.kind, x.kind), "tradeId": str(x.signal_id) if x.signal_id else None,
-               "replyTo": str(x.reply_to_id) if x.reply_to_id else None, "image": None, "read": [], "delivered": []}
-        dto |= {"channelId": str(conv.group_id)} if conv.kind == "group" else {"clientId": direct.get(cid, me)}
-        if (a := atts.get(x.id)) is not None:
-            dto["file"] = {"id": str(a.id), "name": a.filename, "image": a.content_type.startswith("image/")}
+        dto = message_dto(x, conv, sender, atts.get(x.id))
         if sender != viewer:
             if seen:
                 dto["read"] = dto["delivered"] = [viewer]
@@ -261,7 +298,7 @@ async def _convos(s: AsyncSession, p: Principal) -> list[dict]:
     if not p.is_broker:
         return []
     pairs = await conversations_for(s, p)
-    direct = await _direct_clients([c for c, _ in pairs])
+    direct = _direct_clients([c for c, _ in pairs])
     return [{"id": direct[c.id], "apId": str(p.tenant_id), "important": c.important, "resolved": c.resolved_at is not None}
             for c, _ in pairs if c.id in direct]
 
@@ -270,24 +307,25 @@ async def _notices(s: AsyncSession, p: Principal) -> list[dict]:
     N = m.Notification
     rows = (await s.execute(select(N).where(N.user_id == p.user_id).order_by(N.created_at.desc()).limit(NOTICE_LIMIT))).scalars().all()
     to = str(p.tenant_id) if p.is_broker else str(p.user_id)
-    out = []
-    for n in rows:
-        ref: dict = {}
-        to_what = dict(parse_qsl(urlsplit(n.link or "").query))
-        kind = "trade" if n.category.startswith("signal") else "channel" if n.category in ("message", "announcement") else "verify"
-        if "page" in to_what:
-            ref["page"] = to_what["page"]
-        elif "trade" in to_what:
-            ref["tradeId"] = to_what["trade"]
-        elif "channel" in to_what:
-            ref["channelId"] = to_what["channel"]
-        elif "chat" in to_what:
-            kind, ref["clientId"] = "reply", to_what["chat"]
-        kind = {"CLIENT_JOINED": "client", "CHANNEL_ACCESS": "channel", "COMPLAINT": "complaint", "NEW_ANNOUNCEMENT": "platform"}.get(n.event_type, kind)
-        text = f"{n.title}. {n.body}" if kind not in ("channel", "reply") and n.body else n.title
-        out.append({"id": str(n.id), "to": to, "apId": str(p.tenant_id), "type": kind, "text": text, "at": ms(n.created_at),
-                    "read": n.read_at is not None, **ref})
-    return out
+    return [notice_dto(n, to, str(p.tenant_id)) for n in rows]
+
+
+def notice_dto(n, to: str, ap: str) -> dict:
+    """`to`: the AP's id for its team, a client's own id for a client."""
+    ref: dict = {}
+    to_what = dict(parse_qsl(urlsplit(n.link or "").query))
+    kind = "trade" if n.category.startswith("signal") else "channel" if n.category in ("message", "announcement") else "verify"
+    if "page" in to_what:
+        ref["page"] = to_what["page"]
+    elif "trade" in to_what:
+        ref["tradeId"] = to_what["trade"]
+    elif "channel" in to_what:
+        ref["channelId"] = to_what["channel"]
+    elif "chat" in to_what:
+        kind, ref["clientId"] = "reply", to_what["chat"]
+    kind = {"CLIENT_JOINED": "client", "CHANNEL_ACCESS": "channel", "COMPLAINT": "complaint", "NEW_ANNOUNCEMENT": "platform"}.get(n.event_type, kind)
+    text = f"{n.title}. {n.body}" if kind not in ("channel", "reply") and n.body else n.title
+    return {"id": str(n.id), "to": to, "apId": ap, "type": kind, "text": text, "at": ms(n.created_at), "read": n.read_at is not None, **ref}
 
 
 async def _grievances(s: AsyncSession, p: Principal) -> list[dict]:
@@ -346,9 +384,18 @@ _BUILD = {"aps": _aps, "clients": _clients, "channels": _channels, "trades": _tr
           "notices": _notices, "grievances": _grievances, "audit": _audit}
 
 
-async def state(s: AsyncSession, p: Principal, parts) -> dict:
-    """`full` lists the collections that are complete, so the app can drop records that are gone."""
+async def state(s: AsyncSession, p: Principal, parts, since: datetime | None = None) -> dict:
+    """`full` lists the collections that are complete, so the app can drop records that are gone.
+
+    With `since`, a client's trades are only those that changed after it. Nothing is ever taken away from a
+    client's trades, so that is enough to catch up after a lost connection. `at` is the time to ask from next.
+    """
+    now = m.utcnow()
     wanted = [x for x in PARTS if x in parts]
-    out: dict = {k: await _BUILD[k](s, p) for k in (["aps"] if p.is_admin else wanted)}
-    out["full"] = [k for k in out if k != "messages"]
+    since = since - timedelta(seconds=15) if since and p.is_client else None  # changes that were being saved at that moment
+    out: dict = {}
+    for k in ["aps"] if p.is_admin else wanted:
+        out[k] = await _trades(s, p, since) if k == "trades" else await _BUILD[k](s, p)
+    out["full"] = [k for k in out if k != "messages" and not (k == "trades" and since)]
+    out["at"] = ms(now)
     return out
