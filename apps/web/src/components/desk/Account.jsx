@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { codesText, saveText } from "@/components/shell/RecoveryCodes";
 import { get, patch, post } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { deviceName } from "@/lib/format";
 import { canInstall, install, onInstallChange } from "@/lib/install";
 import { currentSubscription, disablePush, enablePush, pushSupport } from "@/lib/push";
 import { Avatar, Badge, Card, ConfirmButton, Field, Icon, Modal, fmtDay, fmtWhen, useApp } from "./TradePulsar";
@@ -104,14 +105,6 @@ function CodesModal({ onClose }) {
       </form>
     </Modal>
   );
-}
-
-/** "Chrome on Android" from what the browser says about itself */
-function deviceName(agent = "") {
-  const first = (pairs) => pairs.find(([re]) => re.test(agent))?.[1];
-  const browser = first([[/Edg/, "Edge"], [/OPR|Opera/, "Opera"], [/SamsungBrowser/, "Samsung Internet"], [/Firefox|FxiOS/, "Firefox"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]]) || "Browser";
-  const system = first([[/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/Windows/, "Windows"], [/Mac OS/, "Mac"], [/Linux/, "Linux"]]);
-  return system ? `${browser} on ${system}` : browser;
 }
 
 function DevicesModal({ onClose }) {

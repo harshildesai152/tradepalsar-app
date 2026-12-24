@@ -8,7 +8,7 @@ import RecoveryCodes from "@/components/shell/RecoveryCodes";
 import { Alert, Badge, Button, Card, ErrorState, Field, Input, LoadingList, PageHeader, SectionTitle } from "@/components/ui";
 import { post } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { relTime } from "@/lib/format";
+import { deviceName, relTime } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
 
 function Password() {
@@ -78,7 +78,7 @@ function Devices() {
       <SectionTitle title="Where you are signed in" action={data?.length > 1 && <Button size="sm" variant="secondary" loading={busy} onClick={end}>Sign out the others</Button>} />
       {loading ? <LoadingList rows={1} /> : error ? <ErrorState error={error} onRetry={reload} /> : (
         <ul className="divide-y divide-line">
-          {data.map((x) => <li key={x.id} className="flex items-center gap-3 py-2.5 text-sm"><span className="min-w-0 flex-1"><span className="block truncate">{x.user_agent || "Unknown browser"}</span><span className="block text-[12.5px] text-muted">{relTime(x.last_used)}, from {x.ip}</span></span>{x.here && <Badge tone="brand">This device</Badge>}</li>)}
+          {data.map((x) => <li key={x.id} className="flex items-center gap-3 py-2.5 text-sm"><span className="min-w-0 flex-1"><span className="block truncate">{deviceName(x.user_agent || undefined)}</span><span className="block text-[12.5px] text-muted">{relTime(x.last_used)}, from {x.ip}</span></span>{x.here && <Badge tone="brand">This device</Badge>}</li>)}
         </ul>
       )}
     </Card>
@@ -89,7 +89,7 @@ export default function AccountPage() {
   return (
     <AppShell>
       <PageHeader title="My account" />
-      <div className="grid items-start gap-5 lg:grid-cols-2"><Password /><div className="space-y-5"><Codes /><Devices /></div></div>
+      <div className="grid items-start gap-5 lg:grid-cols-2"><Password /><div className="min-w-0 space-y-5"><Codes /><Devices /></div></div>
     </AppShell>
   );
 }

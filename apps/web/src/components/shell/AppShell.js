@@ -49,6 +49,7 @@ export default function AppShell({ children }) {
   useEffect(() => { if (ready) refresh(); }, [ready, refresh, pathname]);
   useRealtime("connected", refresh);
   useRealtime("notification.new", refresh);
+  useRealtime("access.changed", refresh);
 
   if (!ready) return <Waiting />;
   const active = (x) => (x.exact ? pathname === x.href : pathname.startsWith(x.href));

@@ -2,6 +2,20 @@
 
 ## 0.4.0 (in progress), one working app on the existing database, not deployed
 
+### Accounts, team and administration
+- **Forgotten password** and **confirmed email addresses**, by email. A new password signs out every other device at once.
+- **Recovery codes** for a lost phone, and a list of the devices that are signed in.
+- **An AP can have a team.** The owner invites people by email and decides who may publish trades. Clients can be invited by email too, straight into channels.
+- **Emails** for invitations, approvals, complaints and answers, with a daily limit. Trades are never sent by email.
+- **APs ask Trade Pulsar a question** in Settings; the answer arrives as a notification.
+- **New admin console**: what waits for a decision, verification, APs and plans, questions, users, announcements, holidays and instruments, audit log, monitoring. It works on a phone.
+- **Notifications open the trade or chat they are about**, also after signing in.
+- What someone hides on the dashboard stays hidden on their other devices. Real accounts keep nothing in the browser.
+- **Terms and privacy pages**, marked as drafts until a lawyer has checked them.
+- **Safer.** Platform admins cannot publish or change an AP's trades. Clients never see other clients' names. Someone who is removed leaves the open app at once and gets no more notifications. Photos lose their location data before they are sent.
+- **Fixed.** An open app stopped with an error when the instrument list was renewed in the morning. A short loss of connection no longer signs anyone out.
+- The older screens for the same jobs are gone; their addresses lead to the new ones. Migrations `0005` and `0006`. API tests: 162.
+
 ### Shared database
 - **The app uses the database TradePulse already has**, in a schema of its own. Every transaction runs as a role that has no rights on TradePulse's tables and cannot skip row-level security. The server refuses to start if that protection would not apply. Tested against a database that also holds TradePulse-like tables, directly and through a transaction pooler like Neon's.
 - **The database can sleep.** The delivery worker no longer asks for work every second. It wakes when something is saved, or when a retry or an expiry is due. `/api/health` does not use the database; the new `/api/ready` does.

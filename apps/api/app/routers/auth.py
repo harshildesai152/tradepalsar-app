@@ -259,9 +259,13 @@ async def refresh(request: Request, response: Response,
         twin = sess.revoked_at is not None and sess.replaced_by is not None and m.utcnow() - sess.revoked_at < SAME_MOMENT
         if sess.revoked_at is not None and not twin:
             # A rotated token was used again: treat as theft, end the whole family.
-            await s.execute(update(m.RefreshSession).where(m.RefreshSession.family_id == sess.family_id).values(**accounts.ENDED))
-            await audit(s, "auth.refresh_reuse", actor=None, data={"user_id": str(sess.user_id)}, ip=client_ip(request))
-            await s.commit()
+            # When no token of the family is alive, this is only a device that was signed out before.
+            R = m.RefreshSession
+            alive = (await s.execute(select(R.id).where(R.family_id == sess.family_id, R.revoked_at.is_(None)).limit(1))).first()
+            if alive:
+                await s.execute(update(R).where(R.family_id == sess.family_id).values(**accounts.ENDED))
+                await audit(s, "auth.refresh_reuse", actor=None, data={"user_id": str(sess.user_id)}, ip=client_ip(request))
+                await s.commit()
             _clear_refresh_cookie(response)
             raise api_error(401, "SESSION_REVOKED", "Your session was ended for security. Please sign in again.")
         user = await s.get(m.User, sess.user_id)

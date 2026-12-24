@@ -1,17 +1,17 @@
 # AP platform: how it works, and what is missing
 
-## Audit of this repository against the requirements (23 Dec 2026)
+## Audit of this repository against the requirements (24 Dec 2026)
 
 | Area | Before | Now | Still missing |
 |---|---|---|---|
-| Sign-in, sessions, two-factor | Working | Unchanged | Password reset, email address confirmation for clients who join by code |
+| Sign-in, sessions, two-factor | Working | Forgotten password, confirmed email addresses, list of devices, recovery codes | |
 | AP verification | One registration number, one decision | Per-check documents, review, renewal | Checking against broker/exchange records is done by hand |
-| Roles | Admin, sub-broker, client | Plus registration types with different rights | Separate compliance-reviewer login (today: platform admin) |
+| Roles | Admin, AP, client | Registration types with different rights; the AP's team, each allowed to publish or not | Separate compliance-reviewer login (today: platform admin) |
 | Channels | Groups | Type, archive/restore, trade posts | Per-staff channel permissions |
 | Trades | Publish, change, outcome | Entry, part booking, expiry, history in channels, the exchanges' real contracts | Price feed, automatic hits |
 | Private chat, inbox | Working | Flags, trade references, live read receipts | |
 | Client app | Working | New design, join by code | |
-| Notifications | In-app, web push | Announcements, access changes | Email |
+| Notifications | In-app, web push | Announcements, access changes, email for account matters (never trades) | SMS, WhatsApp |
 | Tenant isolation | Query scoping and row-level security | Same for new tables, tested | |
 | Market data | None | The app says so and never shows a made-up price | Licensed provider with display rights |
 
@@ -29,6 +29,21 @@ They live in one file: `apps/api/app/services/permissions.py`. The app shows the
 
 Publishing modes, set by an administrator: `disabled`; `pilot` (trades allowed without verification
 and marked "Pilot", for testing only); `live` (every rule applies).
+
+## What regulators are discussing (looked up on 24 Dec 2026)
+
+Not legal advice. Check these with the broker's compliance team and a lawyer before opening the platform.
+
+- **In force:** paragraph 33 of SEBI's Master Circular for Stock Brokers (17 June 2025) is the current frame for APs.
+- **Proposed, not decided when this was written:** the exchanges' consultation paper of 6 August 2026
+  (https://nsearchives.nseindia.com/web/pressrelease/2026-08/PR_cc_06082026_1_20260806231507.pdf, comments until
+  27 August 2026). Among other things an AP would use an official email address on the broker's domain for dealings
+  with clients, would not charge clients itself, and would tell the broker about its websites and social accounts;
+  brokers would watch an AP's presence online. The paper does not speak about apps or private channels.
+  Here nobody can charge clients, every message and trade stays on record, and publishing needs the broker's
+  written approval. If the email rule comes, APs should register with that address.
+- **Personal data:** the main duties of the Digital Personal Data Protection Rules, 2025 (notice, consent, rights,
+  reporting a breach) apply from mid-May 2027. `/privacy` is a draft for that.
 
 ## Publishing in one tap
 

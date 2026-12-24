@@ -17,7 +17,7 @@ const BTN = {
   ghost: "text-ink-2 hover:bg-surface-2 disabled:text-faint",
   danger: "bg-sell text-white hover:brightness-95 disabled:opacity-50",
 };
-const SIZE = { sm: "h-8 px-3 text-[13px] gap-1.5", md: "h-10 px-4 text-sm gap-2", lg: "h-12 px-5 text-[15px] gap-2" };
+const SIZE = { sm: "whitespace-nowrap h-8 px-3 text-[13px] gap-1.5", md: "h-10 px-4 text-sm gap-2", lg: "h-12 px-5 text-[15px] gap-2" };
 
 export const Button = forwardRef(function Button(
   { variant = "primary", size = "md", loading = false, className, children, icon: Icon, disabled, ...rest },

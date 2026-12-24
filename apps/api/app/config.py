@@ -135,8 +135,8 @@ class Settings(BaseSettings):
         problems = []
         if self.jwt_secret == DEV_JWT_SECRET or len(self.jwt_secret) < 32:
             problems.append("JWT_SECRET must be set to a random value of 32+ chars")
-        if self.encryption_key == DEV_ENCRYPTION_KEY:
-            problems.append("ENCRYPTION_KEY must be set (Fernet key)")
+        if self.encryption_key == DEV_ENCRYPTION_KEY or len(self.encryption_key) < 32:
+            problems.append("ENCRYPTION_KEY must be set to a random value of 32+ chars")
         if not self.cookie_secure:
             problems.append("COOKIE_SECURE must be true")
         if "127.0.0.1" in self.database_url or "localhost" in self.database_url:

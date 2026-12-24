@@ -531,7 +531,7 @@ const mergePatch = (state, patch) => {
   const next = { ...state };
   const full = new Set(patch?.full); // complete lists: replace, so removed records disappear
   Object.entries(patch || {}).forEach(([coll, items]) => {
-    if (!next[coll]) return;
+    if (!EMPTY_STATE[coll] || !next[coll]) return; // the rest (market, full) is not a list of records
     if (full.has(coll)) { next[coll] = items; return; }
     const changed = new Map(items.map((x) => [x.id, x]));
     const kept = next[coll].map((x) => changed.get(x.id) || x);

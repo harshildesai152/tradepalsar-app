@@ -70,7 +70,7 @@ function Inner() {
           <div>
             <div className="flex items-center gap-2"><h1 className="font-display text-xl font-semibold">{t.name}</h1><Badge tone={TENANT_TONE[t.status]}>{t.status}</Badge></div>
             <p className="text-sm text-muted">{t.contact_email}{t.contact_phone && `, ${t.contact_phone}`}</p>
-            <p className="text-[12.5px] text-muted">Applied {fmtDate(t.created_at)}{t.approved_at && `, approved ${fmtDate(t.approved_at)}`}. {t.trades_published} trades published. Clients: {clients || "none"}.</p>
+            <p className="text-[12.5px] text-muted">Applied {fmtDate(t.created_at)}{t.approved_at && `, approved ${fmtDate(t.approved_at)}`}. {t.trades_published} {t.trades_published === 1 ? "trade" : "trades"} published. Clients: {clients || "none"}.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Link href="/admin/verification"><Button variant="secondary" size="sm" icon={ShieldCheck}>Documents</Button></Link>
@@ -106,7 +106,7 @@ function Inner() {
               <div className="min-w-0 flex-1"><span className="font-medium">{u.full_name}</span><span className="block text-[12.5px] text-muted">{u.email}</span></div>
               <Badge tone={u.role === "owner" ? "brand" : "neutral"}>{u.role}</Badge>
               {u.status !== "active" && <Badge tone="sell">removed</Badge>}
-              {u.role === "staff" && <Badge>{u.can_publish ? "can publish" : "can't publish"}</Badge>}
+              {u.role === "staff" && u.status === "active" && <Badge>{u.can_publish ? "can publish" : "can't publish"}</Badge>}
               <Badge tone={u.mfa_enabled ? "buy" : "warn"}>2FA {u.mfa_enabled ? "on" : "off"}</Badge>
               <Link href={`/admin/users?q=${encodeURIComponent(u.email)}`} className="text-[13px] font-semibold text-brand-600">Account</Link>
             </li>

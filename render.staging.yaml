@@ -41,7 +41,5 @@ services:
         sync: false
       - key: ENCRYPTION_KEY
         sync: false
-      - key: VAPID_PUBLIC_KEY
-        sync: false
-      - key: VAPID_PRIVATE_KEY
+      - key: ADMIN_EMAIL
         sync: false

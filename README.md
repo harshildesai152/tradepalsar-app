@@ -1,6 +1,6 @@
 # Trade Pulsar app
 
-Multi-tenant trading-signal and Trade Chat PWA for a platform admin, sub-brokers and their clients.
+A private place for exchange-approved Authorised Persons (APs) to share trades with their own clients and talk to them.
 
 - `apps/api`: FastAPI, async SQLAlchemy, PostgreSQL (row-level security), Alembic, WebSockets, Web Push.
 - `apps/web`: Next.js 16 PWA, Tailwind v4, white-theme design system.
@@ -13,12 +13,12 @@ and it never invents performance figures: outcomes are what the publisher record
 
 | Address | For |
 |---|---|
-| `/apply`, `/login`, `/mfa` | AP registration and sign-in |
-| `/ap` | AP dashboard: verification, channels, trades, clients, inbox |
-| `/join/<code>` | A client connects to an AP |
+| `/apply`, `/login`, `/mfa`, `/forgot` | Registration, sign-in, forgotten password |
+| `/ap` | AP app: verification, channels, trades, clients, inbox, team |
+| `/join/<code>`, `/invite/<token>` | A client or team member joins an AP |
 | `/client` | Client app |
-| `/review` | Verification review (platform admin) |
-| `/admin` | Platform administration |
+| `/admin` | Platform administration, with verification review, questions, announcements, market data |
+| `/open?trade=…` | Where notifications lead; opens the right app |
 
 How verification, publishing rights and trades work: `docs/AP_PLATFORM.md`.
 

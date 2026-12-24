@@ -29,13 +29,21 @@ What keeps the shared database healthy:
 ## 2. API on Render
 `render.yaml` describes one new web service, `tradepulsar-app-api` (Starter plan, always on,
 needed for WebSockets and the delivery workers). Set the `sync: false` values in Render.
-Generate secrets locally:
+Render makes `JWT_SECRET` and `ENCRYPTION_KEY` itself.
+Keep a copy of `ENCRYPTION_KEY`: without it, stored PAN numbers and two-factor secrets cannot be read.
+The API refuses to start in production with development secrets. The keys for push notifications are made
+at the first start and kept, encrypted, in the database.
 
-```
-python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"   # ENCRYPTION_KEY
-npx web-push generate-vapid-keys                                                          # VAPID keys
-```
-The API refuses to start in production with development secrets.
+| Name | Value |
+|---|---|
+| `DATABASE_URL` | The same as in the TradePulse service |
+| `PUBLIC_APP_URL`, `CORS_ORIGINS` | The address of the website |
+| `ADMIN_EMAIL` | Your email address. While there is no admin, it gets a link to choose a password |
+| `VAPID_SUBJECT` | `mailto:` and your support address |
+| `BREVO_API_KEY`, `EMAIL_FROM` | For emails. `EMAIL_FROM` must be a sender that is confirmed at Brevo |
+
+A free Brevo account sends 300 emails a day, and TradePulse's sign-in codes use the same account. So this app
+stops notices after 100 emails in 24 hours (`EMAIL_DAILY_NOTICES`) and everything after 180 (`EMAIL_DAILY_LIMIT`).
 
 ## 3. Web on Vercel
 New Vercel project, root directory `apps/web`, framework Next.js. Environment variables:
@@ -44,19 +52,23 @@ New Vercel project, root directory `apps/web`, framework Next.js. Environment va
 |---|---|
 | `API_ORIGIN` | `https://<render-service>.onrender.com` |
 | `NEXT_PUBLIC_WS_URL` | `wss://<render-service>.onrender.com/ws` |
+| `NEXT_PUBLIC_COMPANY_NAME`, `NEXT_PUBLIC_CONTACT_EMAIL` | Shown in the terms and the privacy policy |
+| `NEXT_PUBLIC_LEGAL_APPROVED` | `true` once a lawyer has checked both. Until then they are marked "Draft" |
 
 `/api/*` is proxied through Next, so the refresh cookie stays first-party.
 
 ## 4. First admin
-Run once in the Render shell:
+The address in `ADMIN_EMAIL` gets a link at the first start. Without emails, run this once in the Render shell:
 ```
 ADMIN_PASSWORD='<strong password>' python -m app.cli.create_admin --email you@yourdomain --name "Your Name"
 ```
-Sign in and set up two-factor authentication (required for admins and broker owners).
+Sign in, set up two-factor authentication (required for admins and APs) and save the recovery codes.
 
-## 5. Before live distribution
-Publishing mode starts as **disabled** for every broker. Admins can enable **pilot** (small invited audience).
-**Live** requires a verified SEBI registration on the broker and should wait for securities-law review.
+## 5. Before real clients
+- Publishing starts as **off** for every AP. **Pilot** is for a small test group and marks every trade.
+  **Live** needs a verified broker approval or a Research Analyst registration.
+- Have the terms, the privacy policy and `docs/AP_PLATFORM.md` checked by a lawyer.
+- Live prices need a licensed provider. Without one, APs record entry, targets and stop loss themselves.
 
 ## 6. Smoke test after deploy
 ```

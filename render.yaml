@@ -26,19 +26,17 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
-      - key: ENCRYPTION_KEY   # Fernet key; generate locally, see .env.example
-        sync: false
+      - key: ENCRYPTION_KEY   # never change it later: stored PAN numbers and two-factor secrets need it
+        generateValue: true
       - key: COOKIE_SECURE
         value: "true"
       - key: COOKIE_SAMESITE
         value: lax
-      - key: VAPID_PUBLIC_KEY
+      - key: ADMIN_EMAIL      # gets a link to become the first admin, once, while there is none
         sync: false
-      - key: VAPID_PRIVATE_KEY
+      - key: VAPID_SUBJECT    # mailto: with your support address. The push keys are made at the first start.
         sync: false
-      - key: VAPID_SUBJECT
-        sync: false
-      - key: BREVO_API_KEY
+      - key: BREVO_API_KEY    # the one TradePulse uses works too; see EMAIL_DAILY_LIMIT in docs/DEPLOYMENT.md
         sync: false
       - key: EMAIL_FROM
         sync: false

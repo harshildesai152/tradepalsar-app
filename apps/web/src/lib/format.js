@@ -27,3 +27,11 @@ export function initials(name = "") {
   if (!parts.length) return "?";
   return ((parts[0][0] || "") + (parts.length > 1 ? parts[parts.length - 1][0] : parts[0][1] || "")).toUpperCase();
 }
+
+/** "Chrome on Android" from what the browser says about itself */
+export function deviceName(agent = "") {
+  const first = (pairs) => pairs.find(([re]) => re.test(agent))?.[1];
+  const browser = first([[/Edg/, "Edge"], [/OPR|Opera/, "Opera"], [/SamsungBrowser/, "Samsung Internet"], [/Firefox|FxiOS/, "Firefox"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]]) || "Browser";
+  const system = first([[/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/Windows/, "Windows"], [/Mac OS/, "Mac"], [/Linux/, "Linux"]]);
+  return system ? `${browser} on ${system}` : browser;
+}

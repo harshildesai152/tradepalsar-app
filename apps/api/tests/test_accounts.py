@@ -214,6 +214,11 @@ async def test_sign_out_other_devices(client):
         assert (await client.post("/api/auth/refresh", headers=CSRF)).status_code == 200
 
 
+async def thefts() -> int:
+    async with session_for(RLSContext.system()) as s:
+        return await s.scalar(select(func.count()).select_from(m.AuditLog).where(m.AuditLog.action == "auth.refresh_reuse"))
+
+
 async def test_two_tabs_wake_up_together(client):
     """Both send the same cookie. Neither may be signed out, but a copy used later still ends the session."""
     await make_admin(client)
@@ -233,6 +238,7 @@ async def test_two_tabs_wake_up_together(client):
         thief.cookies.set("tp_refresh", old, path="/api/auth")
         assert code(await thief.post("/api/auth/refresh", headers=CSRF)) == (401, "SESSION_REVOKED")
     assert (await client.post("/api/auth/refresh", headers=CSRF)).status_code == 401
+    assert await thefts() == 1  # the owner's own next try is not a second one
 
 
 async def test_sign_out_ends_the_session_at_once(client):
@@ -246,6 +252,7 @@ async def test_sign_out_ends_the_session_at_once(client):
         async with device() as c:
             c.cookies.set("tp_refresh", old, path="/api/auth")
             assert (await c.post("/api/auth/refresh", headers=CSRF)).status_code == 401
+    assert await thefts() == 0
 
 
 # --- the second step ---------------------------------------------------------------------------
