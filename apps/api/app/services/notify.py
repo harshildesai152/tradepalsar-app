@@ -55,6 +55,11 @@ async def create_notifications(
 
     Returns ids of users who got a NEW notification (for live fan-out).
     """
+    if spec.tenant_id and spec.tenant_id != m.PLATFORM_TENANT_ID and spec.category != "account":
+        # Whoever the AP removed, or has not approved yet, hears nothing from the workspace.
+        TM = m.TenantMember
+        user_ids = list((await s.execute(select(TM.user_id).where(
+            TM.tenant_id == spec.tenant_id, TM.status == "active", TM.user_id.in_(user_ids)))).scalars()) if user_ids else []
     if not user_ids:
         return []
     now = m.utcnow()
@@ -198,9 +203,9 @@ async def process_push_deliveries(s: AsyncSession, sender=None, batch: int = 50)
 
 def _safe_title(n: m.Notification) -> str:
     return {
-        "signal": "New trade signal",
-        "signal_update": "Signal updated",
-        "signal_cancel": "Signal cancelled",
+        "signal": "New trade",
+        "signal_update": "Trade update",
+        "signal_cancel": "Trade cancelled",
         "message": "New message",
         "announcement": "New announcement",
     }.get(n.category, "Trade Pulsar")

@@ -6,7 +6,7 @@ import secrets
 import uuid
 
 from cryptography.fernet import InvalidToken
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, Response, UploadFile
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -20,13 +20,13 @@ from app.deps import Principal, api_error, client_ip, current_principal, db_for,
 from app.routers import auth as auth_api
 from app.routers.chat import ALLOWED_TYPES
 from app.security import decrypt_bytes, encrypt, encrypt_bytes, hash_password, password_problems
-from app.services import permissions as perm
+from app.services import accounts, permissions as perm
 from app.services.common import RateLimiter, audit, enqueue
 from app.services.storage import make_room
 
 router = APIRouter(prefix="/api", tags=["verification"])
 admin_db = db_for(require_admin)
-code_limiter = RateLimiter(20, 600)
+code_limiter = RateLimiter(20, 600)  # wrong codes from one address
 DOC_TYPES = {k: v for k, v in ALLOWED_TYPES.items() if k != "image/webp"}
 _CODE = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
@@ -208,8 +208,8 @@ async def decide(check_id: uuid.UUID, body: DecisionIn, request: Request, p: Pri
     if t.status == "active" and t.join_code is None:
         await new_join_code(s, t)
     key = f"verification:{c.id}:{c.status}"
-    await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(c.submitted_by), "title": title, "body": c.note or "", "link": "/ap?page=compliance",
-                                        "event_type": "VERIFICATION", "dedupe_key": key}, key, t.id)
+    await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(c.submitted_by), "title": title, "body": c.note or "", "link": "/open?page=compliance",
+                                        "email": True, "event_type": "VERIFICATION", "dedupe_key": key}, key, t.id)
     await audit(s, "verification.decide", actor=p.user, tenant_id=t.id, target_type="verification", target_id=c.id,
                 data={"step": c.step, "status": c.status, "note": c.note}, ip=client_ip(request))
     await s.commit()
@@ -219,18 +219,20 @@ async def decide(check_id: uuid.UUID, body: DecisionIn, request: Request, p: Pri
 # --- joining an AP with a shared code -----------------------------------------------------
 
 
-async def _by_code(s: AsyncSession, code: str) -> m.Tenant:
+async def _by_code(s: AsyncSession, code: str, ip: str) -> m.Tenant:
+    if code_limiter.full(ip):
+        raise api_error(429, "RATE_LIMITED", "Too many wrong codes. Please wait ten minutes and try again.")
     t = (await s.execute(select(m.Tenant).where(m.Tenant.join_code == code.strip().upper(), m.Tenant.status == "active"))).scalar_one_or_none()
     if t is None or not (await perm.rights_for(s, t)).verified:
+        code_limiter.allow(ip)
         raise api_error(404, "CODE_INVALID", "This invitation code is not valid. Ask your AP for a new one.")
     return t
 
 
 @router.get("/auth/join/{code}")
 async def join_info(code: str, request: Request):
-    auth_api._limit(code_limiter, f"code:{client_ip(request)}")
     async with session_for(RLSContext.system()) as s:
-        t = await _by_code(s, code)
+        t = await _by_code(s, code, client_ip(request))
         return {"ap_name": t.name, "stockbroker": t.stockbroker, "reg_no": t.ap_reg_no,
                 "risk_disclosure": t.default_risk_disclosure or auth_api._risk_text()}
 
@@ -246,7 +248,7 @@ class JoinIn(BaseModel):
 
 
 @router.post("/auth/join", status_code=201)
-async def join(body: JoinIn, request: Request, response: Response):
+async def join(body: JoinIn, request: Request, response: Response, later: BackgroundTasks):
     """Creates a client who waits for the AP's approval, exactly like an email invitation."""
     auth_api._limit(auth_api.signup_limiter, f"join:{client_ip(request)}")
     if not (body.accept_terms and body.accept_risk_disclosure):
@@ -255,7 +257,7 @@ async def join(body: JoinIn, request: Request, response: Response):
         raise api_error(422, "WEAK_PASSWORD", err)
     email = body.email.lower()
     async with session_for(RLSContext.system()) as s:
-        t = await _by_code(s, body.code)
+        t = await _by_code(s, body.code, client_ip(request))
         if (await s.execute(select(m.User.id).where(m.User.email == email))).first():
             raise api_error(409, "EMAIL_TAKEN", "An account with this email already exists. Sign in instead.")
         used = (await s.execute(select(func.count()).select_from(m.TenantMember).where(
@@ -277,10 +279,11 @@ async def join(body: JoinIn, request: Request, response: Response):
         owner = (await s.execute(select(m.TenantMember.user_id).where(m.TenantMember.tenant_id == t.id, m.TenantMember.role == "owner"))).scalars().first()
         if owner:
             await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(owner), "title": f"{user.full_name} wants to join",
-                                                "body": "Approve them in My Clients.", "link": "/broker/clients",
+                                                "body": "Approve them in My Clients.", "link": "/open?page=clients",
                                                 "event_type": "CLIENT_JOINED", "dedupe_key": f"join:{user.id}"}, f"join:{user.id}", t.id)
         out = await auth_api._issue_session(s, response, user, ["pwd"], request)
         await s.commit()
+    later.add_task(accounts.email_verification, user.id)
     return out
 
 

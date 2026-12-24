@@ -426,7 +426,7 @@ def test_form_errors_are_in_plain_words():
 
 
 async def test_one_tap_publish_needs_no_reason_and_keeps_the_statement(client):
-    _, ap = await verified_ap(client)
+    admin, ap = await verified_ap(client)
     ravi = await make_client(client, ap, "Ravi")
     ch = await channel(ap, members=[ravi])
     r = await ap.post("/api/desk/trades/publish", json=trade([ch], rationale=""))
@@ -434,12 +434,19 @@ async def test_one_tap_publish_needs_no_reason_and_keeps_the_statement(client):
     got = await one_trade(ravi, r.json()["id"])
     assert got["rationale"] == "" and got["lotSize"] == 65
     # a research analyst still has to give one: the record is their duty
-    r = await ap.post("/api/desk/trades/publish", json=trade([ch], rationale=" ", category="RESEARCH"))
+    r = await ap.put("/api/broker/registration", json={"name": "Asha Trades", "broker": "Demo Broker Ltd", "reg_no": "AP-1", "kinds": ["AP", "RA"],
+                                                       "segments": ALL_SEGMENTS})
+    assert r.status_code == 200, r.text
+    check = (await submit(ap, "SEBI_RA", "INH000001234")).json()["id"]
+    assert (await admin.post(f"/api/admin/verification/{check}/decide", json={"approve": True})).status_code == 200
+    ideas = await channel(ap, "Research", "RESEARCH", members=[ravi])
+    r = await ap.post("/api/desk/trades/publish", json=trade([ideas], rationale=" ", category="RESEARCH"))
     assert (r.status_code, r.json()["detail"]["code"]) == (422, "REASON_REQUIRED")
+    assert (await ap.post("/api/desk/trades/publish", json=trade([ideas], category="RESEARCH"))).status_code == 201
     # publishing is the confirmation, and it is stored with the version of the statement shown
     async with session_for(RLSContext.system()) as s:
         kept = (await s.execute(select(m.Consent.version).where(m.Consent.kind == "publish_statement", m.Consent.user_id == uuid.UUID(ap.user_id)))).scalars().all()
-    assert kept == ["2026-12-23"]
+    assert kept == ["2026-12-23"] * 2
 
 
 async def test_default_channel(client):

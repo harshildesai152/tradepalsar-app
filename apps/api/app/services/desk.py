@@ -8,7 +8,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from datetime import datetime, timedelta
 from decimal import Decimal
-import re
+from urllib.parse import parse_qsl, urlsplit
 import uuid
 
 from sqlalchemy import and_, or_, select
@@ -72,7 +72,7 @@ async def _clients(s: AsyncSession, p: Principal) -> list[dict]:
             names = {"terms": "Terms of service", "risk_disclosure": "Risk disclosure", "privacy": "Privacy policy"}
             consents.setdefault(c.user_id, []).append({"text": f"{names.get(c.kind, c.kind)}, version {c.version}", "at": ms(c.accepted_at)})
     status = {"suspended": "removed"}
-    return [{"id": str(u.id), "apId": str(p.tenant_id), "name": u.full_name, "email": u.email, "status": status.get(tm.status, tm.status),
+    return [{"id": str(u.id), "apId": str(p.tenant_id), "name": u.full_name, "email": u.email, "emailVerified": u.email_verified_at is not None, "status": status.get(tm.status, tm.status),
              "joinedAt": ms(tm.created_at), "lastSeen": ms(tm.last_active_at or tm.created_at), "muted": [], "consents": consents.get(u.id, [])}
             for u, tm in rows]
 
@@ -269,26 +269,20 @@ async def _convos(s: AsyncSession, p: Principal) -> list[dict]:
 async def _notices(s: AsyncSession, p: Principal) -> list[dict]:
     N = m.Notification
     rows = (await s.execute(select(N).where(N.user_id == p.user_id).order_by(N.created_at.desc()).limit(NOTICE_LIMIT))).scalars().all()
-    pairs = {c.id: c for c, _ in await conversations_for(s, p)}
-    direct = await _direct_clients(list(pairs.values()))
     to = str(p.tenant_id) if p.is_broker else str(p.user_id)
     out = []
     for n in rows:
         ref: dict = {}
-        found = re.search(r"/(signals|chat)/([0-9a-f-]{36})", n.link or "")
+        to_what = dict(parse_qsl(urlsplit(n.link or "").query))
         kind = "trade" if n.category.startswith("signal") else "channel" if n.category in ("message", "announcement") else "verify"
-        if found and found[1] == "signals":
-            ref["tradeId"] = found[2]
-        elif found and (c := pairs.get(uuid.UUID(found[2]))):
-            if c.kind == "direct":
-                kind, ref["clientId"] = "reply", direct.get(c.id)
-            else:
-                ref["channelId"] = str(c.group_id)
-        if n.event_type == "CLIENT_JOINED":
-            kind = "client"
-        elif n.event_type == "CHANNEL_ACCESS":
-            kind = "channel"
-        text = f"{n.title}. {n.body}" if kind in ("trade", "verify", "client") and n.body else n.title
+        if "trade" in to_what:
+            ref["tradeId"] = to_what["trade"]
+        elif "channel" in to_what:
+            ref["channelId"] = to_what["channel"]
+        elif "chat" in to_what:
+            kind, ref["clientId"] = "reply", to_what["chat"]
+        kind = {"CLIENT_JOINED": "client", "CHANNEL_ACCESS": "channel", "COMPLAINT": "complaint", "NEW_ANNOUNCEMENT": "platform"}.get(n.event_type, kind)
+        text = f"{n.title}. {n.body}" if kind not in ("channel", "reply") and n.body else n.title
         out.append({"id": str(n.id), "to": to, "apId": str(p.tenant_id), "type": kind, "text": text, "at": ms(n.created_at),
                     "read": n.read_at is not None, **ref})
     return out

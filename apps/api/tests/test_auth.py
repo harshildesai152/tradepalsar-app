@@ -1,6 +1,18 @@
-import pyotp
+from datetime import timedelta
 
-from conftest import PASSWORD, make_admin, make_broker, make_client
+from sqlalchemy import update
+
+from app import models as m
+from app.db import RLSContext, session_for
+from conftest import PASSWORD, make_admin, make_broker, make_client, new_code
+
+
+async def minutes_pass(n: int) -> None:
+    """Sessions that were ended a moment ago were ended `n` minutes earlier."""
+    async with session_for(RLSContext.system()) as s:
+        R = m.RefreshSession
+        await s.execute(update(R).where(R.revoked_at.is_not(None)).values(revoked_at=R.revoked_at - timedelta(minutes=n)))
+        await s.commit()
 
 
 async def test_login_wrong_password_is_generic(client):
@@ -13,8 +25,6 @@ async def test_login_wrong_password_is_generic(client):
 
 
 async def test_admin_requires_mfa_before_admin_api(client):
-    from app import models as m
-    from app.db import RLSContext, session_for
     from app.security import hash_password
 
     async with session_for(RLSContext.system()) as s:
@@ -33,7 +43,7 @@ async def test_mfa_login_flow(client):
     assert body["mfa_required"] is True and "access_token" not in body
     bad = await client.post("/api/auth/mfa/verify", json={"mfa_token": body["mfa_token"], "code": "000000"})
     assert bad.status_code == 401
-    ok = await client.post("/api/auth/mfa/verify", json={"mfa_token": body["mfa_token"], "code": pyotp.TOTP(admin.totp).now()})
+    ok = await client.post("/api/auth/mfa/verify", json={"mfa_token": body["mfa_token"], "code": await new_code(admin.email, admin.totp)})
     assert ok.status_code == 200
     r = await client.get("/api/admin/overview", headers={"Authorization": f"Bearer {ok.json()['access_token']}"})
     assert r.status_code == 200
@@ -47,7 +57,8 @@ async def test_refresh_rotation_and_reuse_detection(client):
     assert r.status_code == 200
     new = client.cookies.get("tp_refresh")
     assert new and new != old
-    # Re-using the rotated token ends the whole session family.
+    # Re-using the rotated token ends the whole session family (for two tabs opened together, see test_accounts).
+    await minutes_pass(2)
     client.cookies.set("tp_refresh", old, path="/api/auth")
     r = await client.post("/api/auth/refresh", headers={"X-Requested-With": "tradepulsar"})
     assert r.status_code == 401 and r.json()["detail"]["code"] == "SESSION_REVOKED"
@@ -63,14 +74,15 @@ async def test_refresh_requires_csrf_header(client):
 
 
 async def test_account_lockout_after_failed_logins(client):
-    await make_admin(client)
+    admin = await make_admin(client)
+    ravi = await make_client(client, await make_broker(client, admin, "Alpha"), "Ravi")
     from app.routers import auth
 
     for _ in range(8):
         auth.login_limiter.reset()
-        await client.post("/api/auth/login", json={"email": "admin@tp.example.com", "password": "wrong"})
+        await client.post("/api/auth/login", json={"email": ravi.email, "password": "wrong"})
     auth.login_limiter.reset()
-    r = await client.post("/api/auth/login", json={"email": "admin@tp.example.com", "password": PASSWORD})
+    r = await client.post("/api/auth/login", json={"email": ravi.email, "password": PASSWORD})
     assert r.status_code == 429 and r.json()["detail"]["code"] == "ACCOUNT_LOCKED"
 
 

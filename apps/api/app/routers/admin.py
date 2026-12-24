@@ -6,12 +6,13 @@ import uuid
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
+from app.config import get_settings
 from app.deps import Principal, api_error, client_ip, db_for, require_admin
-from app.services.chat import add_members
+from app.services import accounts, email as mail, permissions as perm, reference, storage
 from app.services.common import audit, enqueue, page_limit
 from app.services.permissions import TRADE_CATEGORIES, rights_for
 from app.services.realtime import manager
@@ -29,17 +30,17 @@ async def overview(p: Principal = Depends(require_admin), s: AsyncSession = admi
     signals_24h = (await s.execute(select(func.count()).select_from(m.Signal).where(m.Signal.published_at >= day_ago))).scalar_one()
     live = (await s.execute(select(func.count()).select_from(m.Signal).where(m.Signal.status.in_(m.LIVE_SIGNAL_STATUSES)))).scalar_one()
     msgs_24h = (await s.execute(select(func.count()).select_from(m.Message).where(m.Message.created_at >= day_ago))).scalar_one()
-    pending_auth = (await s.execute(select(func.count()).select_from(m.PublisherAuthorization).where(
-        m.PublisherAuthorization.status == "pending"))).scalar_one()
-    open_complaints = (await s.execute(select(func.count()).select_from(m.SupportTicket).where(
-        m.SupportTicket.kind == "complaint", m.SupportTicket.status != "resolved"))).scalar_one()
+    to_review = (await s.execute(select(func.count()).select_from(m.VerificationCheck).where(m.VerificationCheck.status == "review"))).scalar_one()
+    tickets = dict((await s.execute(select(m.SupportTicket.kind, func.count()).where(m.SupportTicket.status != "resolved")
+                                    .group_by(m.SupportTicket.kind))).all())
+    ref = reference.current()
     return {
         "tenants": {"active": tenants.get("active", 0), "pending": tenants.get("pending", 0),
                     "suspended": tenants.get("suspended", 0)},
         "users": {"brokers": members.get("owner", 0) + members.get("staff", 0), "clients": members.get("client", 0)},
         "signals": {"published_24h": signals_24h, "live": live}, "messages_24h": msgs_24h,
-        "attention": {"pending_brokers": tenants.get("pending", 0), "pending_authorizations": pending_auth,
-                      "open_complaints": open_complaints, **(await _failure_counts(s))},
+        "attention": {"documents_to_review": to_review, "open_complaints": tickets.get("complaint", 0), "open_questions": tickets.get("support", 0),
+                      "instruments_old": bool(get_settings().instrument_source_list) and not (ref and ref.fresh), **(await _failure_counts(s))},
     }
 
 
@@ -52,7 +53,7 @@ async def _failure_counts(s: AsyncSession) -> dict:
     return {"dead_events": dead_events, "lagging_events": lagging, "failed_push_7d": dead_push}
 
 
-# --- sub-brokers ------------------------------------------------------------------------
+# --- APs -------------------------------------------------------------------------------
 
 
 @router.get("/tenants")
@@ -66,23 +67,19 @@ async def tenants(status: str | None = None, q: str | None = None, p: Principal 
         stmt = stmt.where(or_(T.name.ilike(f"%{q}%"), T.contact_email.ilike(f"%{q}%")))
     rows = (await s.execute(stmt.order_by(T.created_at.desc()).limit(500))).scalars().all()
     counts = dict((await s.execute(select(TM.tenant_id, func.count()).where(TM.role == "client").group_by(TM.tenant_id))).all())
-    auth_status = dict((await s.execute(
-        select(m.PublisherAuthorization.tenant_id, func.max(m.PublisherAuthorization.status))
-        .where(m.PublisherAuthorization.status == "verified").group_by(m.PublisherAuthorization.tenant_id))).all())
+    checks, now = await perm.current_checks(s, [t.id for t in rows]), m.utcnow()
     return [{"id": str(t.id), "name": t.name, "status": t.status, "publishing_mode": t.publishing_mode, "plan": t.plan,
              "max_clients": t.max_clients, "clients": counts.get(t.id, 0), "contact_email": t.contact_email,
-             "verified_publisher": t.id in auth_status, "created_at": t.created_at} for t in rows]
+             "verified": perm.rights(t, checks[t.id], now, mode="live").verified, "created_at": t.created_at} for t in rows]
 
 
 @router.get("/tenants/{tenant_id}")
 async def tenant_detail(tenant_id: uuid.UUID, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     t = await s.get(m.Tenant, tenant_id)
     if t is None or t.kind != "broker":
-        raise api_error(404, "NOT_FOUND", "Sub-broker not found.")
+        raise api_error(404, "NOT_FOUND", "AP not found.")
     team = (await s.execute(select(m.User, m.TenantMember).join(m.TenantMember, m.TenantMember.user_id == m.User.id)
                             .where(m.TenantMember.tenant_id == t.id, m.TenantMember.role.in_(("owner", "staff"))))).all()
-    auths = (await s.execute(select(m.PublisherAuthorization).where(m.PublisherAuthorization.tenant_id == t.id)
-                             .order_by(m.PublisherAuthorization.created_at.desc()))).scalars().all()
     stats = (await s.execute(select(func.count()).select_from(m.Signal).where(m.Signal.tenant_id == t.id,
                                                                               m.Signal.status != "DRAFT"))).scalar_one()
     clients = (await s.execute(select(m.TenantMember.status, func.count()).where(
@@ -97,10 +94,6 @@ async def tenant_detail(tenant_id: uuid.UUID, p: Principal = Depends(require_adm
         "signals_published": stats, "clients": dict(clients),
         "team": [{"id": str(u.id), "full_name": u.full_name, "email": u.email, "role": tm.role, "status": tm.status,
                   "can_publish": tm.can_publish or tm.role == "owner", "mfa_enabled": u.mfa_enabled} for u, tm in team],
-        "authorizations": [{"id": str(a.id), "registration_type": a.registration_type,
-                            "registration_number": a.registration_number, "holder_name": a.holder_name,
-                            "valid_until": a.valid_until, "status": a.status, "review_notes": a.review_notes,
-                            "created_at": a.created_at} for a in auths],
         "subscriptions": [{"plan": x.plan, "max_clients": x.max_clients, "status": x.status, "renews_on": x.renews_on,
                            "created_at": x.created_at} for x in subs],
     }
@@ -122,7 +115,7 @@ async def update_tenant(tenant_id: uuid.UUID, body: TenantUpdateIn, request: Req
                         s: AsyncSession = admin_db):
     t = await s.get(m.Tenant, tenant_id)
     if t is None or t.kind != "broker":
-        raise api_error(404, "NOT_FOUND", "Sub-broker not found.")
+        raise api_error(404, "NOT_FOUND", "AP not found.")
     changes = {}
     if body.status and body.status != t.status:
         if body.status == "active" and t.approved_at is None:
@@ -133,7 +126,7 @@ async def update_tenant(tenant_id: uuid.UUID, body: TenantUpdateIn, request: Req
         if body.publishing_mode == "live":
             allowed = (await rights_for(s, t, mode="live")).allowed
             if not set(allowed) & set(TRADE_CATEGORIES):
-                raise api_error(409, "NOT_VERIFIED", "Verify this sub-broker's publisher registration before enabling live publishing.")
+                raise api_error(409, "NOT_VERIFIED", "Approve this AP's verification before turning on live publishing.")
         t.publishing_mode = body.publishing_mode
         changes["publishing_mode"] = body.publishing_mode
     if not changes:
@@ -146,7 +139,7 @@ async def update_tenant(tenant_id: uuid.UUID, body: TenantUpdateIn, request: Req
             msg = {"pilot": "Signal publishing is enabled (pilot)", "live": "Live signal publishing is enabled",
                    "disabled": "Signal publishing was turned off"}[changes["publishing_mode"]]
         await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(owner), "title": msg, "body": body.reason or "",
-                                            "link": "/broker", "dedupe_key": f"tenant:{t.id}:{m.utcnow().timestamp()}"},
+                                            "link": "/open", "email": True, "dedupe_key": f"tenant:{t.id}:{m.utcnow().timestamp()}"},
                       f"tenant:{t.id}:{m.utcnow().timestamp()}", t.id)
     await audit(s, "admin.tenant_update", actor=p.user, tenant_id=t.id, target_type="tenant", target_id=t.id,
                 data={**changes, "reason": body.reason}, ip=client_ip(request))
@@ -166,34 +159,12 @@ async def set_plan(tenant_id: uuid.UUID, body: PlanIn, request: Request, p: Prin
                    s: AsyncSession = admin_db):
     t = await s.get(m.Tenant, tenant_id)
     if t is None or t.kind != "broker":
-        raise api_error(404, "NOT_FOUND", "Sub-broker not found.")
+        raise api_error(404, "NOT_FOUND", "AP not found.")
     t.plan, t.max_clients, t.subscription_status, t.subscription_renews_on = body.plan, body.max_clients, body.subscription_status, body.renews_on
     s.add(m.Subscription(tenant_id=t.id, plan=body.plan, max_clients=body.max_clients, status=body.subscription_status,
                          renews_on=body.renews_on, changed_by=p.user_id))
     await audit(s, "admin.subscription", actor=p.user, tenant_id=t.id, target_type="tenant", target_id=t.id,
                 data=body.model_dump(mode="json"), ip=client_ip(request))
-    await s.commit()
-    return {"ok": True}
-
-
-class AuthReviewIn(BaseModel):
-    status: str = Field(pattern="^(verified|rejected)$")
-    review_notes: str | None = Field(default=None, max_length=1000)
-
-
-@router.post("/authorizations/{auth_id}/review")
-async def review_authorization(auth_id: uuid.UUID, body: AuthReviewIn, request: Request, p: Principal = Depends(require_admin),
-                               s: AsyncSession = admin_db):
-    a = await s.get(m.PublisherAuthorization, auth_id)
-    if a is None:
-        raise api_error(404, "NOT_FOUND", "Registration record not found.")
-    a.status, a.review_notes, a.reviewed_by, a.reviewed_at = body.status, body.review_notes, p.user_id, m.utcnow()
-    if body.status == "rejected":
-        t = await s.get(m.Tenant, a.tenant_id)
-        if t.publishing_mode == "live":
-            t.publishing_mode = "disabled"
-    await audit(s, "admin.authorization_review", actor=p.user, tenant_id=a.tenant_id, target_type="authorization",
-                target_id=a.id, data={"status": body.status}, ip=client_ip(request))
     await s.commit()
     return {"ok": True}
 
@@ -253,11 +224,48 @@ async def set_user_status(user_id: uuid.UUID, body: UserStatusIn, request: Reque
         raise api_error(404, "NOT_FOUND", "User not found.")
     u.status = body.status
     if body.status == "suspended":
-        await s.execute(update(m.RefreshSession).where(m.RefreshSession.user_id == u.id, m.RefreshSession.revoked_at.is_(None))
-                        .values(revoked_at=m.utcnow()))
+        await accounts.end_sessions(s, u)
     await audit(s, "admin.user_status", actor=p.user, target_type="user", target_id=u.id,
                 data={"status": body.status, "reason": body.reason}, ip=client_ip(request))
     await s.commit()
+    if body.status == "suspended":
+        await manager.disconnect(u.id)
+    return {"ok": True}
+
+
+async def _someone(s: AsyncSession, p: Principal, user_id: uuid.UUID) -> m.User:
+    u = await s.get(m.User, user_id)
+    if u is None:
+        raise api_error(404, "NOT_FOUND", "User not found.")
+    if u.id == p.user_id:
+        raise api_error(422, "SELF", "Change your own account in its settings.")
+    return u
+
+
+@router.post("/users/{user_id}/password-link")
+async def password_link(user_id: uuid.UUID, request: Request, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
+    """For someone who cannot use "Forgot password". The link goes to their own address; only without email set up is it shown here."""
+    u = await _someone(s, p, user_id)
+    link = await accounts.new_link(s, u.id, "reset")
+    await audit(s, "admin.password_link", actor=p.user, target_type="user", target_id=u.id, ip=client_ip(request))
+    await s.commit()
+    if get_settings().email_enabled:
+        if not await mail.send_reset(u, link, 60):
+            raise api_error(502, "EMAIL_FAILED", "The email could not be sent. Try again later.")
+        return {"emailed": True}
+    return {"emailed": False, "link": link}
+
+
+@router.post("/users/{user_id}/reset-mfa")
+async def reset_mfa(user_id: uuid.UUID, request: Request, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
+    """Lost phone and no recovery codes. Check who is asking first: call the number on file."""
+    u = await _someone(s, p, user_id)
+    u.mfa_enabled, u.mfa_secret_enc, u.mfa_last_step, u.recovery_codes = False, None, None, []
+    await accounts.end_sessions(s, u)
+    await accounts.alert(s, u, "Two-factor authentication was reset", "Trade Pulsar turned off the second step of your sign-in. You set it up again the next time you sign in.")
+    await audit(s, "admin.reset_mfa", actor=p.user, target_type="user", target_id=u.id, ip=client_ip(request))
+    await s.commit()
+    await manager.disconnect(u.id)
     return {"ok": True}
 
 
@@ -283,8 +291,6 @@ async def audit_logs(action: str | None = None, tenant_id: uuid.UUID | None = No
 
 @router.get("/compliance")
 async def compliance(p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
-    pending = (await s.execute(select(m.PublisherAuthorization, m.Tenant.name).join(m.Tenant, m.Tenant.id == m.PublisherAuthorization.tenant_id)
-                               .order_by(m.PublisherAuthorization.created_at.desc()).limit(200))).all()
     consents = dict((await s.execute(select(m.Consent.kind, func.count()).group_by(m.Consent.kind))).all())
     complaints = (await s.execute(select(m.SupportTicket, m.Tenant.name).join(m.Tenant, m.Tenant.id == m.SupportTicket.tenant_id)
                                   .where(m.SupportTicket.kind == "complaint").order_by(m.SupportTicket.created_at.desc()).limit(100))).all()
@@ -292,9 +298,6 @@ async def compliance(p: Principal = Depends(require_admin), s: AsyncSession = ad
                                   .group_by(m.Tenant.publishing_mode))).all())
     return {
         "publishing_modes": modes,
-        "authorizations": [{"id": str(a.id), "tenant": n, "tenant_id": str(a.tenant_id), "registration_type": a.registration_type,
-                            "registration_number": a.registration_number, "status": a.status, "valid_until": a.valid_until,
-                            "created_at": a.created_at} for a, n in pending],
         "consents": consents,
         "complaints": [{"id": str(c.id), "tenant": n, "subject": c.subject, "status": c.status, "created_at": c.created_at}
                        for c, n in complaints],
@@ -337,29 +340,9 @@ async def system_health(p: Principal = Depends(require_admin), s: AsyncSession =
     await s.execute(text("SELECT 1"))
     db_ms = round((time.perf_counter() - t0) * 1000, 1)
     pending = (await s.execute(select(func.count(), func.min(m.OutboxEvent.created_at)).where(m.OutboxEvent.status == "pending"))).one()
-    from app.config import get_settings
-
-    return {"database_ms": db_ms, "outbox_pending": pending[0], "oldest_pending_at": pending[1],
+    mails = dict((await s.execute(select(m.EmailLog.status, func.count()).where(m.EmailLog.created_at > m.utcnow() - timedelta(days=1))
+                                  .group_by(m.EmailLog.status))).all())
+    return {"database_ms": db_ms, "database_mb": round(await storage.database_bytes(s) / storage.MB), "database_limit_mb": get_settings().database_size_limit_mb,
+            "emails_24h": mails, "outbox_pending": pending[0], "oldest_pending_at": pending[1],
             "websocket_connections": manager.connection_count, "push_configured": get_settings().push_enabled,
-            "email_configured": bool(get_settings().brevo_api_key), "failures": await _failure_counts(s)}
-
-
-# --- admin ↔ broker communication ------------------------------------------------------------------
-
-
-@router.post("/tenants/{tenant_id}/conversation")
-async def admin_conversation(tenant_id: uuid.UUID, p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
-    t = await s.get(m.Tenant, tenant_id)
-    if t is None or t.kind != "broker":
-        raise api_error(404, "NOT_FOUND", "Sub-broker not found.")
-    key = f"admin:{tenant_id}"
-    conv = (await s.execute(select(m.Conversation).where(m.Conversation.direct_key == key))).scalar_one_or_none()
-    if conv is None:
-        conv = m.Conversation(tenant_id=t.id, kind="admin", title="Trade Pulsar support", direct_key=key, clients_can_post=False)
-        s.add(conv)
-        await s.flush()
-        owner = await _owner_id(s, t.id)
-        await add_members(s, conv, [owner] if owner else [])
-    await add_members(s, conv, [p.user_id], role="moderator")
-    await s.commit()
-    return {"conversation_id": str(conv.id)}
+            "email_configured": get_settings().email_enabled, "failures": await _failure_counts(s)}

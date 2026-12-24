@@ -38,6 +38,11 @@ class RateLimiter:
             dq.append(now)
             return True
 
+    def full(self, key: str) -> bool:
+        """Would allow() refuse? Counts nothing: for limits on failures only."""
+        with self._lock:
+            return sum(t > time.monotonic() - self.window for t in self._hits.get(key, ())) >= self.limit
+
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()

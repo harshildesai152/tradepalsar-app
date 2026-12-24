@@ -4,13 +4,12 @@ Kinds:
   direct  one broker-side user and one client of the same tenant
   group   mirrors a client group; all broker staff are members
   signal  discussion for one signal; publisher side + the signal's recipients
-  admin   a platform admin with a broker owner (lives in the broker's tenant)
 """
 from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,6 +44,25 @@ async def broker_side_ids(s: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UU
             )
         ).scalars()
     )
+
+
+def link_to(conv: m.Conversation) -> str:
+    """Where a notification about this conversation leads. The page /open sends an AP and a client each to their own app."""
+    if conv.kind == "group":
+        return f"/open?channel={conv.group_id}"
+    if conv.kind == "direct" and conv.direct_key:
+        return f"/open?chat={conv.direct_key.rsplit(':', 1)[-1]}"
+    return "/open?page=messages"
+
+
+async def sync_team(s: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """Everyone on the AP's team is in every channel and every client's chat; whoever left the team is in none."""
+    C, CM = m.Conversation, m.ConversationMember
+    team = await broker_side_ids(s, tenant_id)
+    for conv in (await s.execute(select(C).where(C.tenant_id == tenant_id, C.kind.in_(("group", "direct"))))).scalars().all():
+        await add_members(s, conv, team, role="moderator")
+    await s.execute(update(CM).where(CM.tenant_id == tenant_id, CM.role == "moderator", CM.user_id.not_in(team), CM.removed_at.is_(None))
+                    .values(removed_at=m.utcnow()))
 
 
 async def get_or_create_direct(s: AsyncSession, tenant_id: uuid.UUID, broker_user: uuid.UUID, client_user: uuid.UUID) -> m.Conversation:
@@ -94,8 +112,6 @@ async def sync_group_members(s: AsyncSession, group: m.ClientGroup) -> None:
 
 
 async def get_or_create_signal_conversation(s: AsyncSession, sig: m.Signal) -> m.Conversation:
-    if sig.tenant_id == m.PLATFORM_TENANT_ID:
-        raise api_error(422, "NO_DISCUSSION", "Platform signals do not have a discussion thread.")
     conv = (await s.execute(select(m.Conversation).where(m.Conversation.signal_id == sig.id))).scalar_one_or_none()
     if conv is None:
         conv = m.Conversation(tenant_id=sig.tenant_id, kind="signal", title=f"{sig.instrument} {sig.direction} · {sig.ref}",
@@ -108,8 +124,8 @@ async def get_or_create_signal_conversation(s: AsyncSession, sig: m.Signal) -> m
     return conv
 
 
-async def require_membership(s: AsyncSession, p: Principal, conv_id: uuid.UUID) -> tuple[m.Conversation, m.ConversationMember | None]:
-    """Every chat operation goes through here. Admins may read any conversation (audited by caller)."""
+async def require_membership(s: AsyncSession, p: Principal, conv_id: uuid.UUID) -> tuple[m.Conversation, m.ConversationMember]:
+    """Every chat operation goes through here. Platform admins have no way in either: chats are between an AP and their clients."""
     conv = await s.get(m.Conversation, conv_id)
     if conv is None:
         raise api_error(404, "NOT_FOUND", "Conversation not found.")
@@ -122,7 +138,7 @@ async def require_membership(s: AsyncSession, p: Principal, conv_id: uuid.UUID) 
             )
         )
     ).scalar_one_or_none()
-    if member is None and not p.is_admin:
+    if member is None:
         # Same answer as "missing" so ids of other conversations are not confirmed.
         raise api_error(404, "NOT_FOUND", "Conversation not found.")
     return conv, member

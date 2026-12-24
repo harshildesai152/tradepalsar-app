@@ -22,14 +22,10 @@ async def test_publishing_disabled_until_admin_enables(client):
     assert r.status_code == 403 and r.json()["detail"]["code"] == "PUBLISHING_DISABLED"
 
 
-async def test_live_mode_requires_verified_registration(client):
+async def test_live_mode_requires_verification(client):
     admin, broker = await _setup(client)
     r = await admin.patch(f"/api/admin/tenants/{broker.tenant_id}", json={"publishing_mode": "live"})
-    assert r.status_code == 409
-    detail = (await admin.get(f"/api/admin/tenants/{broker.tenant_id}")).json()
-    auth_id = detail["authorizations"][0]["id"]
-    assert (await admin.post(f"/api/admin/authorizations/{auth_id}/review", json={"status": "verified"})).status_code == 200
-    assert (await admin.patch(f"/api/admin/tenants/{broker.tenant_id}", json={"publishing_mode": "live"})).status_code == 200
+    assert r.status_code == 409  # the way to it is in test_ap_platform
 
 
 async def test_level_validation(client):
@@ -218,30 +214,28 @@ async def test_expiry_job(client):
     assert (await broker.get(f"/api/signals/{sig['id']}")).json()["status"] == "EXPIRED"
 
 
-async def test_admin_platform_signal_reaches_selected_brokers_clients(client):
+async def test_platform_admins_neither_publish_nor_change_trades(client):
     admin = await make_admin(client)
-    a = await make_broker(client, admin, "Alpha")
-    b = await make_broker(client, admin, "Beta")
-    a1 = await make_client(client, a, "A One")
-    b1 = await make_client(client, b, "B One")
-    sig = await publish_signal(admin, {"kind": "TENANTS", "tenant_ids": [a.tenant_id]})
-    assert sig["recipient_count"] == 1
-    assert [x["id"] for x in (await a1.get("/api/feed/signals")).json()["items"]] == [sig["id"]]
-    assert (await b1.get("/api/feed/signals")).json()["items"] == []
-    item = (await a1.get(f"/api/feed/signals/{sig['id']}")).json()
-    assert item["publisher_name"] == "Trade Pulsar" and item["is_platform"] is True
-    # Brokers can't see or change platform signals.
-    assert (await a.get(f"/api/signals/{sig['id']}")).status_code == 404
+    ap = await make_broker(client, admin, "Alpha")
+    await make_client(client, ap, "Ravi")
+    sig = await publish_signal(ap)
+    assert (await admin.post("/api/signals", json=signal_body())).status_code == 403
+    assert (await admin.post(f"/api/signals/{sig['id']}/cancel", json={"reason": "Not mine"})).status_code == 403
+    assert (await admin.post(f"/api/signals/{sig['id']}/outcome", json={"kind": "STOP_LOSS"})).status_code == 403
+    assert (await ap.get(f"/api/signals/{sig['id']}")).json()["status"] == "PUBLISHED"
 
 
 async def test_staff_without_permission_cannot_publish(client):
     admin, broker = await _setup(client)
     r = await broker.post("/api/broker/invitations", json={"email": "staff@b.example.com", "full_name": "Staff Member", "role": "staff"})
     token = r.json()["invite_link"].rsplit("/", 1)[-1]
-    from conftest import PASSWORD
+    from conftest import PASSWORD, enrol_mfa
 
     r = await client.post(f"/api/auth/invitations/{token}/accept", json={
         "full_name": "Staff Member", "password": PASSWORD, "accept_terms": True, "accept_risk_disclosure": True})
-    staff_token = r.json()["access_token"]
+    r = await client.post("/api/signals", json=signal_body(), headers={"Authorization": f"Bearer {r.json()['access_token']}"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "MFA_SETUP_REQUIRED"  # like the owner
+    r = await client.post("/api/auth/login", json={"email": "staff@b.example.com", "password": PASSWORD})
+    staff_token, _ = await enrol_mfa(client, r.json()["access_token"])
     r = await client.post("/api/signals", json=signal_body(), headers={"Authorization": f"Bearer {staff_token}"})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "NOT_A_PUBLISHER"

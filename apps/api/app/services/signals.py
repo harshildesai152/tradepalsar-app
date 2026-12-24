@@ -32,10 +32,9 @@ DEFAULT_RISK_DISCLOSURE = (
 
 @dataclass
 class Audience:
-    kind: str  # ALL_CLIENTS | GROUPS | CLIENTS | TENANTS
+    kind: str  # ALL_CLIENTS | GROUPS | CLIENTS
     group_ids: list[uuid.UUID] = field(default_factory=list)
     client_ids: list[uuid.UUID] = field(default_factory=list)
-    tenant_ids: list[uuid.UUID] = field(default_factory=list)
 
 
 def validate_levels(direction: str, entry_low: Decimal, entry_high: Decimal, stop_loss: Decimal, targets: list) -> None:
@@ -50,16 +49,16 @@ def validate_levels(direction: str, entry_low: Decimal, entry_high: Decimal, sto
         raise api_error(422, "INVALID_TARGETS", "Targets must be greater than zero.")
     if direction == "BUY":
         if stop_loss >= entry_low:
-            raise api_error(422, "INVALID_STOP_LOSS", "For a BUY signal the stop loss must be below the entry.")
+            raise api_error(422, "INVALID_STOP_LOSS", "For a BUY trade the stop loss must be below the entry.")
         if any(t <= entry_high for t in tgts):
-            raise api_error(422, "INVALID_TARGETS", "For a BUY signal every target must be above the entry.")
+            raise api_error(422, "INVALID_TARGETS", "For a BUY trade every target must be above the entry.")
         if tgts != sorted(tgts):
             raise api_error(422, "INVALID_TARGETS", "List BUY targets from nearest to furthest (ascending).")
     elif direction == "SELL":
         if stop_loss <= entry_high:
-            raise api_error(422, "INVALID_STOP_LOSS", "For a SELL signal the stop loss must be above the entry.")
+            raise api_error(422, "INVALID_STOP_LOSS", "For a SELL trade the stop loss must be above the entry.")
         if any(t >= entry_low for t in tgts):
-            raise api_error(422, "INVALID_TARGETS", "For a SELL signal every target must be below the entry.")
+            raise api_error(422, "INVALID_TARGETS", "For a SELL trade every target must be below the entry.")
         if tgts != sorted(tgts, reverse=True):
             raise api_error(422, "INVALID_TARGETS", "List SELL targets from nearest to furthest (descending).")
     else:
@@ -154,24 +153,21 @@ async def ensure_can_publish(s: AsyncSession, p: Principal, tenant_id: uuid.UUID
     tenant = await s.get(m.Tenant, tenant_id)
     if tenant is None:
         raise api_error(404, "NOT_FOUND", "Workspace not found.")
-    if p.is_admin:
-        return tenant
     if tenant.status != "active":
         raise api_error(403, "TENANT_INACTIVE", "Your workspace is not active.")
     if tenant.publishing_mode == "disabled":
         raise api_error(
             403,
             "PUBLISHING_DISABLED",
-            "Signal publishing is not enabled for your workspace yet. Trade Pulsar admin enables it "
-            "after reviewing your publisher registration.",
+            "Publishing is not turned on for your workspace yet. Trade Pulsar turns it on after your verification.",
         )
     if not p.can_publish:
-        raise api_error(403, "NOT_A_PUBLISHER", "You are not authorised to publish signals.")
+        raise api_error(403, "NOT_A_PUBLISHER", "You are not allowed to publish trades. Ask the workspace owner.")
     return tenant
 
 
 async def resolve_recipients(
-    s: AsyncSession, tenant_id: uuid.UUID, audience: Audience, platform: bool
+    s: AsyncSession, tenant_id: uuid.UUID, audience: Audience
 ) -> list[tuple[uuid.UUID, uuid.UUID]]:
     """Return [(user_id, recipient_tenant_id)] of ACTIVE clients for the audience.
 
@@ -183,62 +179,49 @@ async def resolve_recipients(
         TM.role == "client", TM.status == "active", T.status == "active"
     )
     kind = audience.kind
-    if platform:
-        if kind == "ALL_CLIENTS":
-            q = active_clients.where(T.kind == "broker")
-        elif kind == "TENANTS":
-            if not audience.tenant_ids:
-                raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one sub-broker.")
-            found = set((await s.execute(select(T.id).where(T.id.in_(audience.tenant_ids), T.kind == "broker"))).scalars())
-            if found != set(audience.tenant_ids):
-                raise api_error(422, "INVALID_AUDIENCE", "One or more selected sub-brokers do not exist.")
-            q = active_clients.where(TM.tenant_id.in_(audience.tenant_ids))
-        else:
-            raise api_error(422, "INVALID_AUDIENCE", "Platform signals go to all clients or selected sub-brokers.")
-    else:
-        q = active_clients.where(TM.tenant_id == tenant_id)
-        if kind == "ALL_CLIENTS":
-            pass
-        elif kind == "GROUPS":
-            if not audience.group_ids:
-                raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one group.")
-            groups = set(
-                (
-                    await s.execute(
-                        select(m.ClientGroup.id).where(
-                            m.ClientGroup.id.in_(audience.group_ids),
-                            m.ClientGroup.tenant_id == tenant_id,
-                            m.ClientGroup.archived_at.is_(None),
-                        )
-                    )
-                ).scalars()
-            )
-            if groups != set(audience.group_ids):
-                raise api_error(422, "INVALID_AUDIENCE", "One or more selected groups are not in your workspace.")
-            q = q.where(
-                TM.user_id.in_(
-                    select(m.GroupMember.user_id).where(
-                        m.GroupMember.group_id.in_(audience.group_ids), m.GroupMember.tenant_id == tenant_id
+    q = active_clients.where(TM.tenant_id == tenant_id)
+    if kind == "ALL_CLIENTS":
+        pass
+    elif kind == "GROUPS":
+        if not audience.group_ids:
+            raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one group.")
+        groups = set(
+            (
+                await s.execute(
+                    select(m.ClientGroup.id).where(
+                        m.ClientGroup.id.in_(audience.group_ids),
+                        m.ClientGroup.tenant_id == tenant_id,
+                        m.ClientGroup.archived_at.is_(None),
                     )
                 )
+            ).scalars()
+        )
+        if groups != set(audience.group_ids):
+            raise api_error(422, "INVALID_AUDIENCE", "One or more selected groups are not in your workspace.")
+        q = q.where(
+            TM.user_id.in_(
+                select(m.GroupMember.user_id).where(
+                    m.GroupMember.group_id.in_(audience.group_ids), m.GroupMember.tenant_id == tenant_id
+                )
             )
-        elif kind == "CLIENTS":
-            if not audience.client_ids:
-                raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one client.")
-            found = set(
-                (
-                    await s.execute(
-                        select(TM.user_id).where(
-                            TM.user_id.in_(audience.client_ids), TM.tenant_id == tenant_id, TM.role == "client"
-                        )
+        )
+    elif kind == "CLIENTS":
+        if not audience.client_ids:
+            raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one client.")
+        found = set(
+            (
+                await s.execute(
+                    select(TM.user_id).where(
+                        TM.user_id.in_(audience.client_ids), TM.tenant_id == tenant_id, TM.role == "client"
                     )
-                ).scalars()
-            )
-            if found != set(audience.client_ids):
-                raise api_error(422, "INVALID_AUDIENCE", "One or more selected clients are not in your workspace.")
-            q = q.where(TM.user_id.in_(audience.client_ids))
-        else:
-            raise api_error(422, "INVALID_AUDIENCE", "Unknown audience type.")
+                )
+            ).scalars()
+        )
+        if found != set(audience.client_ids):
+            raise api_error(422, "INVALID_AUDIENCE", "One or more selected clients are not in your workspace.")
+        q = q.where(TM.user_id.in_(audience.client_ids))
+    else:
+        raise api_error(422, "INVALID_AUDIENCE", "Unknown audience type.")
     rows = (await s.execute(q.order_by(TM.user_id))).all()
     seen: dict[uuid.UUID, uuid.UUID] = {}
     for uid, tid in rows:
@@ -250,28 +233,31 @@ async def publish(
     s: AsyncSession, p: Principal, signal_id: uuid.UUID, audience: Audience, confirm_count: int, ip: str | None
 ) -> m.Signal:
     sig = (await s.execute(select(m.Signal).where(m.Signal.id == signal_id).with_for_update())).scalar_one_or_none()
-    if sig is None or (not p.is_admin and sig.tenant_id != p.tenant_id):
-        raise api_error(404, "NOT_FOUND", "Signal not found.")
+    if sig is None or sig.tenant_id != p.tenant_id:
+        raise api_error(404, "NOT_FOUND", "Trade not found.")
     if sig.status != "DRAFT":
-        raise api_error(409, "ALREADY_PUBLISHED", "This signal has already been published.")
+        raise api_error(409, "ALREADY_PUBLISHED", "This trade is already published.")
     tenant = await ensure_can_publish(s, p, sig.tenant_id)
-    platform = sig.tenant_id == m.PLATFORM_TENANT_ID
     if sig.valid_until and sig.valid_until <= m.utcnow():
         raise api_error(422, "ALREADY_EXPIRED", "The validity time is already in the past.")
-    recipients = await resolve_recipients(s, sig.tenant_id, audience, platform)
-    if not platform:
-        allowed = [c for c in (await rights_for(s, tenant)).allowed if c in TRADE_CATEGORIES]
-        sig.category = sig.category or (allowed[0] if allowed else None)
-        if sig.category not in allowed:
-            raise api_error(403, "NOT_PERMITTED", "Your verification does not cover publishing this trade. Check Compliance.")
-        code = f"{sig.exchange}_{'EQ' if sig.segment == 'EQUITY' else 'FO'}"
-        if sig.exchange and code not in (tenant.segments or []):
-            raise api_error(403, "SEGMENT_NOT_APPROVED", f"{code.replace('_', ' ')} is not in your approved segments.")
-        if audience.kind == "GROUPS":
-            wrong = (await s.execute(select(m.ClientGroup.name).where(
-                m.ClientGroup.id.in_(audience.group_ids), m.ClientGroup.category != sig.category))).scalars().first()
-            if wrong:
-                raise api_error(422, "WRONG_CHANNEL", f"{wrong} cannot receive this type of trade.")
+    recipients = await resolve_recipients(s, sig.tenant_id, audience)
+    allowed = [c for c in (await rights_for(s, tenant)).allowed if c in TRADE_CATEGORIES]
+    sig.category = sig.category or (allowed[0] if allowed else None)
+    if sig.category not in allowed:
+        raise api_error(403, "NOT_PERMITTED", "Your verification does not cover publishing this trade. Check Compliance.")
+    # SEBI (Research Analysts) Regulations 2014, reg. 25(1)(iii): the reason must be on record.
+    if sig.category == "RESEARCH" and not (sig.analysis or "").strip():
+        raise api_error(422, "REASON_REQUIRED", "Add a reason. SEBI asks research analysts to keep it on record.")
+    if sig.exchange is None and tenant.publishing_mode == "live":
+        raise api_error(422, "CONTRACT_REQUIRED", "Choose the exchange and contract in Publish Trade.")
+    code = f"{sig.exchange}_{'EQ' if sig.segment == 'EQUITY' else 'FO'}"
+    if sig.exchange and code not in (tenant.segments or []):
+        raise api_error(403, "SEGMENT_NOT_APPROVED", f"{code.replace('_', ' ')} is not in your approved segments.")
+    if audience.kind == "GROUPS":
+        wrong = (await s.execute(select(m.ClientGroup.name).where(
+            m.ClientGroup.id.in_(audience.group_ids), m.ClientGroup.category != sig.category))).scalars().first()
+        if wrong:
+            raise api_error(422, "WRONG_CHANNEL", f"{wrong} cannot receive this type of trade.")
     if not recipients:
         raise api_error(422, "NO_RECIPIENTS", "No active clients match this audience.")
     if confirm_count != len(recipients):
@@ -288,7 +274,7 @@ async def publish(
     sig.audience_kind = audience.kind
     sig.recipient_count = len(recipients)
     sig.initial_stop_loss = sig.stop_loss
-    sig.is_pilot = (not platform) and tenant.publishing_mode == "pilot"
+    sig.is_pilot = tenant.publishing_mode == "pilot"
     s.add(
         m.SignalVersion(
             tenant_id=sig.tenant_id, signal_id=sig.id, version=1,
@@ -302,8 +288,6 @@ async def publish(
         aud_rows = [dict(kind="GROUP", group_id=g) for g in audience.group_ids]
     elif audience.kind == "CLIENTS":
         aud_rows = [dict(kind="CLIENT", user_id=u) for u in audience.client_ids]
-    elif audience.kind == "TENANTS":
-        aud_rows = [dict(kind="TENANT", target_tenant_id=t) for t in audience.tenant_ids]
     else:
         aud_rows = [dict(kind="ALL_CLIENTS")]
     for a in aud_rows:
@@ -333,12 +317,12 @@ async def publish(
 
 async def load_live_for_update(s: AsyncSession, p: Principal, signal_id: uuid.UUID) -> m.Signal:
     sig = (await s.execute(select(m.Signal).where(m.Signal.id == signal_id).with_for_update())).scalar_one_or_none()
-    if sig is None or (not p.is_admin and sig.tenant_id != p.tenant_id):
-        raise api_error(404, "NOT_FOUND", "Signal not found.")
-    if not p.is_admin and not p.can_publish:
-        raise api_error(403, "NOT_A_PUBLISHER", "You are not authorised to change signals.")
+    if sig is None or sig.tenant_id != p.tenant_id:
+        raise api_error(404, "NOT_FOUND", "Trade not found.")
+    if not p.can_publish:
+        raise api_error(403, "NOT_A_PUBLISHER", "You are not allowed to change trades. Ask the workspace owner.")
     if sig.status not in m.LIVE_SIGNAL_STATUSES:
-        raise api_error(409, "NOT_LIVE", f"This signal is {sig.status.replace('_', ' ').lower()} and can no longer change.")
+        raise api_error(409, "NOT_LIVE", "This trade is already finished.")
     return sig
 
 

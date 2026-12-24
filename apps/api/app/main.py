@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.db import UnsafeDatabase, check_database, database_is_away, reset_engine
 from app.routers import admin, auth, broker, chat, desk, market, notifications, signals, verification, ws
-from app.services import outbox, reference
+from app.services import accounts, outbox, reference
 
 logger = logging.getLogger("tradepulsar")
 
@@ -37,6 +37,20 @@ def plain_error(e: dict) -> str:
     return f"{label} {text}."
 
 
+async def _prepare(stop: asyncio.Event) -> None:
+    """What a new installation needs once: push keys and the first admin. Tried again while the database is away."""
+    while not stop.is_set():
+        try:
+            await accounts.prepare()
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.error("preparation failed: %s", type(exc).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=30)
+        except asyncio.TimeoutError:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -52,7 +66,7 @@ async def lifespan(app: FastAPI):
     stop = asyncio.Event()
     tasks = []
     if settings.run_background_workers:
-        tasks = [asyncio.create_task(outbox.worker_loop(stop)), asyncio.create_task(reference.keep_updated(stop))]
+        tasks = [asyncio.create_task(job(stop)) for job in (_prepare, outbox.worker_loop, reference.keep_updated)]
     yield
     stop.set()
     outbox.wake()

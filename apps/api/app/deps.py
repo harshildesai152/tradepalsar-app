@@ -55,7 +55,8 @@ class Principal:
 
     @property
     def requires_mfa(self) -> bool:
-        return self.is_admin or self.member_role == "owner"
+        """Everyone who can publish or read clients' messages: the platform's admins and an AP's whole team."""
+        return self.is_admin or self.is_broker
 
     def rls(self) -> RLSContext:
         if self.is_admin:
@@ -71,12 +72,15 @@ def api_error(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message})
 
 
-async def load_principal(user_id: uuid.UUID, amr: list[str]) -> Principal:
-    """Resolve user + membership with a trusted system session."""
+async def load_principal(token: dict) -> Principal:
+    """Resolve user + membership of a decoded access token with a trusted system session."""
+    user_id, amr = uuid.UUID(token["sub"]), list(token.get("amr", []))
     async with session_for(RLSContext.system()) as s:
         user = await s.get(m.User, user_id)
         if user is None or user.status != "active":
             raise api_error(401, "INVALID_USER", "Your account is not active.")
+        if user.tokens_after and token.get("iat", 0) < user.tokens_after.timestamp():
+            raise api_error(401, "TOKEN_INVALID", "Please sign in again.")
         if user.platform_role == "admin":
             return Principal(user=user, kind="admin", amr=tuple(amr))
         row = (
@@ -109,10 +113,10 @@ async def current_principal_any(
         raise api_error(401, "NOT_AUTHENTICATED", "Please sign in.")
     try:
         payload = decode_token(creds.credentials, "access")
-        user_id = uuid.UUID(payload["sub"])
+        uuid.UUID(payload["sub"])
     except (jwt.PyJWTError, ValueError, KeyError):
         raise api_error(401, "TOKEN_INVALID", "Your session has expired. Please sign in again.")
-    return await load_principal(user_id, list(payload.get("amr", [])))
+    return await load_principal(payload)
 
 
 async def current_principal(p: Principal = Depends(current_principal_any)) -> Principal:
@@ -131,7 +135,7 @@ async def require_admin(p: Principal = Depends(current_principal)) -> Principal:
 
 async def require_broker(p: Principal = Depends(current_principal)) -> Principal:
     if not p.is_broker:
-        raise api_error(403, "FORBIDDEN", "Sub-broker access required.")
+        raise api_error(403, "FORBIDDEN", "Only for an AP and their team.")
     if p.member_status != "active":
         raise api_error(403, "TENANT_INACTIVE", "Your workspace is not active yet.")
     async with session_for(RLSContext.system()) as s:
@@ -151,7 +155,7 @@ async def require_client(p: Principal = Depends(current_principal)) -> Principal
     if not p.is_client:
         raise api_error(403, "FORBIDDEN", "Client access required.")
     if p.member_status != "active":
-        raise api_error(403, "CLIENT_INACTIVE", "Your account is awaiting approval by your sub-broker.")
+        raise api_error(403, "CLIENT_INACTIVE", "Your AP has not approved your account yet.")
     return p
 
 

@@ -193,7 +193,7 @@ async def send_message(conv_id: uuid.UUID, body: SendIn, p: Principal = Depends(
         raise api_error(429, "RATE_LIMITED", "You're sending messages too quickly. Wait a few seconds.")
     conv, member = await require_membership(s, p, conv_id)
     if not _can_post(p, conv, member):
-        raise api_error(403, "READ_ONLY", "Only your sub-broker can post in this conversation.")
+        raise api_error(403, "READ_ONLY", "Only your AP can post here.")
     if conv.group_id and await _archived(s, conv.group_id):
         raise api_error(403, "ARCHIVED", "This channel is archived.")
     if body.announcement and (p.is_client or conv.kind != "group"):
@@ -271,7 +271,7 @@ async def pin(conv_id: uuid.UUID, msg_id: uuid.UUID, pinned: bool = True, p: Pri
               s: AsyncSession = member_db):
     conv, member = await require_membership(s, p, conv_id)
     if p.is_client:
-        raise api_error(403, "FORBIDDEN", "Only your sub-broker can pin messages.")
+        raise api_error(403, "FORBIDDEN", "Only your AP can pin messages.")
     msg = await s.get(m.Message, msg_id)
     if msg is None or msg.conversation_id != conv.id:
         raise api_error(404, "NOT_FOUND", "Message not found.")
@@ -330,7 +330,7 @@ class DirectIn(BaseModel):
 @router.post("/direct")
 async def open_direct(body: DirectIn, p: Principal = Depends(require_member)):
     if p.is_admin:
-        raise api_error(422, "USE_ADMIN_THREAD", "Admins message brokers from the admin console.")
+        raise api_error(403, "FORBIDDEN", "Chats are between an AP and their clients. Send an announcement instead.")
     async with session_for(p.rls()) as s:
         if p.is_client:
             client_id = p.user_id
@@ -348,7 +348,7 @@ async def open_direct(body: DirectIn, p: Principal = Depends(require_member)):
         if broker_user is None:
             ids = await broker_side_ids(sys, p.tenant_id)
             if not ids:
-                raise api_error(409, "NO_BROKER", "Your sub-broker has no active team member yet.")
+                raise api_error(409, "NO_BROKER", "Your AP has no active team member yet.")
             broker_user = ids[0]
         conv = await get_or_create_direct(sys, p.tenant_id, broker_user, client_id)
         await sys.commit()

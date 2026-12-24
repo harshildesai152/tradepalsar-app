@@ -1,5 +1,7 @@
 """Trade Chat: membership, isolation, delivery, receipts, retries, attachments, WebSocket."""
+import uuid
 
+from sqlalchemy import func, select, update
 
 from app import models as m
 from app.db import RLSContext, session_for
@@ -182,3 +184,56 @@ def test_websocket_requires_auth_and_receives_events():
                 raise AssertionError("socket should have been closed")
             except Exception:
                 pass
+
+
+async def _say(who, conv: str, text: str) -> None:
+    r = await who.post(f"/api/chat/conversations/{conv}/messages", json={"client_msg_id": str(uuid.uuid4()), "body": text})
+    assert r.status_code in (200, 201), r.text
+    while await process_outbox_once():
+        pass
+
+
+async def _message_titles(person) -> list[str]:
+    return [x["title"] for x in (await person.get("/api/notifications?category=messages")).json()["items"]]
+
+
+async def test_clients_never_learn_each_others_names(client):
+    """A client's post in a channel reaches other clients as "A member"; the AP's team sees who wrote it."""
+    admin = await make_admin(client)
+    ap = await make_broker(client, admin, "Alpha")
+    gid = (await ap.post("/api/broker/groups", json={"name": "Learning", "clients_can_post": True})).json()["id"]
+    ravi, meera = await make_client(client, ap, "Ravi Kumar", [gid]), await make_client(client, ap, "Meera", [gid])
+    conv = (await ravi.get("/api/desk/conversation", params={"channel_id": gid})).json()["conversation_id"]
+    await _say(ravi, conv, "What is a lot?")
+    await _say(ap, conv, "The smallest quantity you can trade.")
+    assert await _message_titles(ap) == ["Ravi Kumar in Learning"]
+    assert await _message_titles(meera) == ["A member in Learning"]  # one notice an hour for a conversation
+    assert await _message_titles(ravi) == ["Alpha in Learning"]
+    assert "Ravi" not in (await meera.get("/api/desk/state?parts=messages,notices,channels,clients")).text
+
+
+async def test_only_approved_clients_hear_from_a_channel(client):
+    """Invited with channel access: nothing before the approval, everything after it, nothing after being removed."""
+    admin = await make_admin(client)
+    ap = await make_broker(client, admin, "Alpha")
+    gid = (await ap.post("/api/broker/groups", json={"name": "Index", "clients_can_post": False})).json()["id"]
+    ravi = await make_client(client, ap, "Ravi", [gid], approve=False)
+    conv = (await ap.get("/api/desk/conversation", params={"channel_id": gid})).json()["conversation_id"]
+
+    async def heard() -> int:
+        async with session_for(RLSContext.system()) as s:
+            return (await s.execute(select(func.count()).select_from(m.Notification).where(
+                m.Notification.user_id == uuid.UUID(ravi.user_id), m.Notification.category == "message"))).scalar_one()
+
+    await _say(ap, conv, "Before the approval")
+    assert await heard() == 0 and (await ravi.get("/api/desk/state?parts=messages")).status_code == 403
+    await ap.patch(f"/api/broker/clients/{ravi.user_id}", json={"status": "active"})
+    await _say(ap, conv, "After the approval")
+    assert await heard() == 1
+    assert "After the approval" in [x["text"] for x in (await ravi.get("/api/desk/state?parts=messages")).json()["messages"]]
+    await ap.patch(f"/api/broker/clients/{ravi.user_id}", json={"status": "suspended"})
+    async with session_for(RLSContext.system()) as s:  # a new hour would allow a new notice
+        await s.execute(update(m.Notification).values(dedupe_key=func.concat(m.Notification.dedupe_key, ":old")))
+        await s.commit()
+    await _say(ap, conv, "After the removal")
+    assert await heard() == 1

@@ -67,6 +67,7 @@ async def read_all(p: Principal = Depends(current_principal), s: AsyncSession = 
 
 
 class PrefsIn(BaseModel):
+    email_updates: bool = True
     push_signals: bool
     push_signal_updates: bool
     push_messages: bool
@@ -78,11 +79,11 @@ class PrefsIn(BaseModel):
 async def get_prefs(p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     pref = await s.get(m.NotificationPreference, p.user_id) or m.NotificationPreference(
         user_id=p.user_id, push_signals=True, push_signal_updates=True, push_messages=True, push_announcements=True,
-        show_details_in_push=False)
+        show_details_in_push=False, email_updates=True)
     devices = (await s.execute(select(func.count()).select_from(m.PushDevice).where(
         m.PushDevice.user_id == p.user_id, m.PushDevice.disabled_at.is_(None)))).scalar_one()
     return {k: getattr(pref, k) for k in PrefsIn.model_fields} | {
-        "push_available": get_settings().push_enabled, "vapid_public_key": get_settings().vapid_public_key or None,
+        "email_available": get_settings().email_enabled, "push_available": get_settings().push_enabled, "vapid_public_key": get_settings().vapid_public_key or None,
         "registered_devices": devices}
 
 
@@ -135,7 +136,7 @@ class AnnouncementIn(BaseModel):
     title: str = Field(min_length=3, max_length=160)
     body: str = Field(min_length=3, max_length=4000)
     priority: str = Field(default="normal", pattern="^(normal|important)$")
-    audience_kind: str = Field(pattern="^(ALL_CLIENTS|GROUPS|ALL_BROKERS|ALL_USERS|TENANTS)$")
+    audience_kind: str = Field(pattern="^(ALL_CLIENTS|GROUPS|ALL_BROKERS|ALL_USERS|TENANTS|TEAMS)$")
     group_ids: list[uuid.UUID] = []
     tenant_ids: list[uuid.UUID] = []
     confirm_recipient_count: int = Field(ge=1)
@@ -154,6 +155,8 @@ async def resolve_announcement_recipients(s: AsyncSession, p: Principal, body: A
             q = base.where(TM.role == "client")
         elif k == "TENANTS" and body.tenant_ids:
             q = base.where(TM.tenant_id.in_(body.tenant_ids))
+        elif k == "TEAMS" and body.tenant_ids:  # a message to an AP, who may still be waiting for approval
+            q = select(TM.user_id, TM.tenant_id).where(TM.tenant_id.in_(body.tenant_ids), TM.role.in_(("owner", "staff")), TM.status == "active")
         else:
             raise api_error(422, "INVALID_AUDIENCE", "Choose who should receive this announcement.")
     else:
@@ -174,7 +177,7 @@ async def resolve_announcement_recipients(s: AsyncSession, p: Principal, body: A
 @router.post("/announcements", status_code=201)
 async def create_announcement(body: AnnouncementIn, request: Request, p: Principal = Depends(current_principal)):
     if not (p.is_admin or p.is_broker):
-        raise api_error(403, "FORBIDDEN", "Only sub-brokers and admins can send announcements.")
+        raise api_error(403, "FORBIDDEN", "Only APs and admins can send announcements.")
     if p.is_broker:
         await require_broker(p)
     from app.db import session_for
@@ -264,7 +267,18 @@ async def create_ticket(body: TicketIn, request: Request, p: Principal = Depends
     s.add(t)
     await s.flush()
     await audit(s, f"support.{body.kind}", actor=p.user, tenant_id=p.tenant_id, target_type="ticket", target_id=t.id,
-                ip=client_ip(request))
+                data={"name": t.subject}, ip=client_ip(request))
+    async with elevated(s):  # a client's question goes to the AP, an AP's question to the platform
+        if p.is_client:
+            who = select(m.TenantMember.user_id).where(m.TenantMember.tenant_id == p.tenant_id, m.TenantMember.role == "owner")
+        else:
+            who = select(m.User.id).where(m.User.platform_role == "admin", m.User.status == "active")
+        to = (await s.execute(who)).scalars().all()
+    for uid in to:
+        key = f"ticket:{t.id}:new:{uid}"
+        await enqueue(s, "ACCOUNT_UPDATE", {
+            "user_id": str(uid), "title": f"{'Complaint' if body.kind == 'complaint' else 'Question'} from {p.user.full_name}", "body": t.subject,
+            "link": "/open?page=complaints" if p.is_client else "/admin/support", "email": True, "event_type": "COMPLAINT", "dedupe_key": key}, key, p.tenant_id)
     await s.commit()
     return {"id": str(t.id)}
 
@@ -307,7 +321,7 @@ async def reply_ticket(ticket_id: uuid.UUID, body: TicketReplyIn, request: Reque
     await s.flush()
     key = f"ticket:{t.id}:reply:{r.id}"
     await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(t.user_id), "title": f"Reply to your complaint: {t.subject[:80]}",
-                                        "body": r.body[:200], "link": "/app/profile", "dedupe_key": key}, key, t.tenant_id)
+                                        "body": r.body[:200], "link": "/open?page=account", "email": True, "dedupe_key": key}, key, t.tenant_id)
     await audit(s, "support.reply", actor=p.user, tenant_id=t.tenant_id, target_type="ticket", target_id=t.id,
                 data={"name": t.subject, "resolved": body.resolve}, ip=client_ip(request))
     await s.commit()
@@ -323,7 +337,7 @@ class TicketUpdateIn(BaseModel):
 async def update_ticket(ticket_id: uuid.UUID, body: TicketUpdateIn, request: Request, p: Principal = Depends(require_member),
                         s: AsyncSession = member_db):
     if p.is_client:
-        raise api_error(403, "FORBIDDEN", "Only your sub-broker or Trade Pulsar can update tickets.")
+        raise api_error(403, "FORBIDDEN", "Only your AP or Trade Pulsar can update this.")
     t = await s.get(m.SupportTicket, ticket_id)
     if t is None or (p.is_broker and t.tenant_id != p.tenant_id):
         raise api_error(404, "NOT_FOUND", "Ticket not found.")
@@ -333,7 +347,7 @@ async def update_ticket(ticket_id: uuid.UUID, body: TicketUpdateIn, request: Req
     if body.status == "resolved":
         t.resolved_at, t.resolved_by = m.utcnow(), p.user_id
         await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(t.user_id), "title": f"Your request was resolved: {t.subject[:80]}",
-                                            "body": (body.resolution or "")[:200], "link": "/app/profile",
+                                            "body": (body.resolution or "")[:200], "link": "/open?page=account", "email": True,
                                             "dedupe_key": f"ticket:{t.id}:resolved"}, f"ticket:{t.id}:resolved", t.tenant_id)
     await audit(s, "support.update", actor=p.user, tenant_id=t.tenant_id, target_type="ticket", target_id=t.id,
                 data={"status": body.status}, ip=client_ip(request))

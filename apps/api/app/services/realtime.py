@@ -65,6 +65,17 @@ class ConnectionManager:
         return reached
 
 
+    async def disconnect(self, user_id: uuid.UUID) -> None:
+        """Close every socket of this person. Devices that are still signed in connect again by themselves."""
+        async with self._lock:
+            sockets = list(self._sockets.get(user_id, ()))
+        for ws in sockets:
+            await self.remove(user_id, ws)
+            try:
+                await asyncio.wait_for(ws.close(code=4000), timeout=5)
+            except Exception:  # noqa: BLE001 - it was gone already
+                pass
+
     async def publish_to_all(self, event: str, data: dict[str, Any]) -> int:
         async with self._lock:
             everyone = list(self._sockets)

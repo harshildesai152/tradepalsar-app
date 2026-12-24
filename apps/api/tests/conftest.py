@@ -35,7 +35,7 @@ import asyncpg  # noqa: E402
 import httpx  # noqa: E402
 import pyotp  # noqa: E402
 import pytest  # noqa: E402
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import text, update  # noqa: E402
 
 from app.config import get_settings  # noqa: E402
 from app.db import RLSContext, get_engine, reset_engine, session_for  # noqa: E402
@@ -47,7 +47,7 @@ TABLES = [
     "notification_deliveries", "notifications", "push_devices", "notification_preferences",
     "announcement_recipients", "announcements", "signal_outcomes", "signal_events", "signal_recipients",
     "signal_audiences", "signal_versions", "signals", "verification_checks", "ticket_replies", "group_members", "client_groups", "invitations",
-    "client_profiles", "publisher_authorizations", "subscriptions", "consents", "support_tickets",
+    "client_profiles", "one_time_links", "email_log", "subscriptions", "consents", "support_tickets",
     "tenant_members", "refresh_sessions", "audit_logs", "outbox_events", "idempotency_keys", "users",
 ]
 
@@ -107,7 +107,7 @@ async def clean_db():
         await c.execute(text("DELETE FROM tenants WHERE kind <> 'platform'"))
     from app.routers import auth as auth_router, chat as chat_router, verification
 
-    for lim in (auth_router.login_limiter, auth_router.mfa_limiter, auth_router.signup_limiter, chat_router.send_limiter,
+    for lim in (auth_router.login_limiter, auth_router.mfa_limiter, auth_router.signup_limiter, auth_router.forgot_limiter, chat_router.send_limiter,
                 verification.code_limiter):
         lim.reset()
     from app.services.realtime import manager
@@ -132,6 +132,16 @@ async def client():
 # --- helpers ---------------------------------------------------------------------------
 
 PASSWORD = "Str0ngPassw0rd!"
+
+
+async def new_code(email: str, secret: str) -> str:
+    """The code shown now. Each code works once, so forget that this one was used a moment ago."""
+    from app import models as m
+
+    async with session_for(RLSContext.system()) as s:
+        await s.execute(update(m.User).where(m.User.email == email).values(mfa_last_step=None))
+        await s.commit()
+    return pyotp.TOTP(secret).now()
 
 
 class Actor:
@@ -185,8 +195,7 @@ async def make_admin(c: httpx.AsyncClient, email: str = "admin@tp.example.com") 
 async def make_broker(c: httpx.AsyncClient, admin: Actor, name: str, publishing: str = "pilot") -> Actor:
     email = f"{name.lower().replace(' ', '')}-{uuid.uuid4().hex[:6]}@broker.example.com"
     r = await c.post("/api/auth/broker-application", json={
-        "full_name": f"{name} Owner", "email": email, "password": PASSWORD, "business_name": name,
-        "registration_type": "SEBI_RA", "registration_number": "INH000000000", "accept_terms": True})
+        "full_name": f"{name} Owner", "email": email, "password": PASSWORD, "business_name": name, "accept_terms": True})
     assert r.status_code == 201, r.text
     r = await c.post("/api/auth/login", json={"email": email, "password": PASSWORD})
     token, secret = await enrol_mfa(c, r.json()["access_token"])

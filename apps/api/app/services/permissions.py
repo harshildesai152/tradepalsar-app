@@ -6,7 +6,7 @@ Uploading a document never grants anything; only a reviewer's approval does, and
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 import re
 import uuid
 
@@ -89,12 +89,10 @@ class Rights:
     allowed: tuple[str, ...]
 
 
-def rights(tenant: m.Tenant, checks: dict[str, m.VerificationCheck], now: datetime, has_ra: bool = False,
-           mode: str | None = None) -> Rights:
+def rights(tenant: m.Tenant, checks: dict[str, m.VerificationCheck], now: datetime, mode: str | None = None) -> Rights:
     """What the workspace may publish right now.
 
     Pilot mode is an administrator's explicit test setting: trades are allowed but marked as pilot.
-    `has_ra`: a SEBI Research Analyst registration verified through the older authorizations screen.
     """
     def ok(steps) -> bool:
         return all((c := checks.get(x)) and c.status == "approved" and c.valid_until and c.valid_until > now for x in steps)
@@ -106,8 +104,6 @@ def rights(tenant: m.Tenant, checks: dict[str, m.VerificationCheck], now: dateti
         if ok(base):
             verified = True
             allowed |= {cat for cat, extra in cats.items() if ok(extra)}
-    if has_ra:
-        allowed.add("RESEARCH")
     if mode == "pilot":
         verified = True
         allowed |= {"OPERATIONAL", "EDUCATION", "MARKET", "BROKER"}
@@ -119,11 +115,7 @@ def rights(tenant: m.Tenant, checks: dict[str, m.VerificationCheck], now: dateti
 async def rights_for(s: AsyncSession, tenant: m.Tenant, mode: str | None = None) -> Rights:
     """`mode` answers "what if": for example, may this workspace go live?"""
     checks = (await current_checks(s, [tenant.id]))[tenant.id]
-    A = m.PublisherAuthorization
-    has_ra = (await s.execute(select(A.id).where(
-        A.tenant_id == tenant.id, A.status == "verified", A.registration_type == "SEBI_RA",
-        A.valid_until.is_(None) | (A.valid_until >= date.today())).limit(1))).first() is not None
-    return rights(tenant, checks, m.utcnow(), has_ra, mode)
+    return rights(tenant, checks, m.utcnow(), mode)
 
 
 async def require_category(s: AsyncSession, tenant: m.Tenant, category: str) -> None:

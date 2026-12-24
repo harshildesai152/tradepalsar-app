@@ -49,7 +49,7 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:3000"
 
-    # Web Push (VAPID). Empty = push disabled; in-app feed still works.
+    # Web Push (VAPID). Empty = the server makes a pair at the first start and keeps it, encrypted, in the database.
     vapid_public_key: str = ""
     vapid_private_key: str = ""
     vapid_subject: str = "mailto:support@tradepulsar.app"
@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     brevo_api_key: str = ""
     email_from: str = ""
     email_from_name: str = "Trade Pulsar"
+    # The email account may be shared with TradePulse, which sends its sign-in codes with it (Brevo's free plan
+    # allows 300 a day). Notices stop at the first number, password and security emails at the second.
+    email_daily_notices: int = 100
+    email_daily_limit: int = 180
+
+    # The first platform admin. While there is none, this address gets a link to choose a password at start-up.
+    admin_email: str = ""
 
     # Public instrument files, tried in this order: name=address, comma-separated. Empty = never load.
     instrument_sources: str = (
@@ -109,6 +116,10 @@ class Settings(BaseSettings):
     @property
     def instrument_source_list(self) -> list[tuple[str, str]]:
         return [(k.strip(), v.strip()) for k, _, v in (x.partition("=") for x in self.instrument_sources.split(",")) if v.strip()]
+
+    @property
+    def email_enabled(self) -> bool:
+        return bool(self.brevo_api_key and self.email_from)
 
     @property
     def is_production(self) -> bool:

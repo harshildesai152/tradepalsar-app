@@ -1,4 +1,4 @@
-"""Sub-broker workspace: dashboard, clients, invitations, groups, team, settings.
+"""AP workspace: dashboard, clients, invitations, groups, team, settings.
 
 Every query is filtered by the caller's own tenant id (from their membership),
 and the session's RLS context limits the database to that tenant as well.
@@ -17,9 +17,11 @@ from app import models as m
 from app.config import get_settings
 from app.deps import Principal, api_error, client_ip, db_for, require_broker, require_broker_owner
 from app.security import new_token, token_hash
-from app.services.chat import ensure_group_conversation, sync_group_members
+from app.services import email as mail
+from app.services.chat import ensure_group_conversation, sync_group_members, sync_team
 from app.services.common import audit, enqueue, page_limit
 from app.services.permissions import TRADE_CATEGORIES, require_category
+from app.services.realtime import manager
 
 router = APIRouter(prefix="/api/broker", tags=["broker"])
 broker_db = db_for(require_broker)
@@ -116,7 +118,7 @@ async def list_clients(q: str | None = None, status: str | None = None, group_id
 
 async def _tell_member(s: AsyncSession, p: Principal, user_id: uuid.UUID, g: m.ClientGroup) -> None:
     key = f"group:{g.id}:{user_id}:{m.utcnow().timestamp()}"
-    await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(user_id), "title": f"You were added to {g.name}", "link": "/chat",
+    await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(user_id), "title": f"You were added to {g.name}", "link": f"/open?channel={g.id}",
                                         "event_type": "CHANNEL_ACCESS", "dedupe_key": key}, key, p.tenant_id)
 
 
@@ -174,8 +176,8 @@ async def update_client(client_id: uuid.UUID, body: ClientUpdateIn, request: Req
             tm.approved_at = m.utcnow()
         changes["status"] = body.status
         title = ("Your account is approved" if was_pending else "Your account is active again") if body.status == "active" \
-            else "Your account was paused by your sub-broker"
-        await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(u.id), "title": title, "link": "/app",
+            else "Your AP ended your access"
+        await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(u.id), "title": title, "link": "/open", "email": True,
                                             "dedupe_key": f"member:{tm.id}:{body.status}:{m.utcnow().isoformat()}"},
                       f"member:{tm.id}:{body.status}:{m.utcnow().timestamp()}", p.tenant_id)
     if body.notes is not None:
@@ -205,6 +207,8 @@ async def update_client(client_id: uuid.UUID, body: ClientUpdateIn, request: Req
     await audit(s, "client.update", actor=p.user, tenant_id=p.tenant_id, target_type="user", target_id=u.id,
                 data={"name": u.full_name, **changes}, ip=client_ip(request))
     await s.commit()
+    if changes.get("status") == "suspended":
+        await manager.disconnect(u.id)
     return {"ok": True}
 
 
@@ -225,10 +229,8 @@ async def create_invitation(body: InviteIn, request: Request,
     if body.role == "staff" and p.member_role != "owner":
         raise api_error(403, "FORBIDDEN", "Only the workspace owner can invite team members.")
     email = body.email.lower()
-    from app.db import RLSContext, session_for  # global email check needs a system read
-    async with session_for(RLSContext.system()) as sys:
-        if (await sys.execute(select(m.User.id).where(m.User.email == email))).first():
-            raise api_error(409, "EMAIL_TAKEN", "This email already has a Trade Pulsar account.")
+    if (await s.execute(select(m.User.id).where(m.User.email == email))).first():
+        raise api_error(409, "EMAIL_TAKEN", "This email already has a Trade Pulsar account.")
     tenant = await s.get(m.Tenant, p.tenant_id)
     if body.role == "client":
         used = (await s.execute(select(func.count()).select_from(m.TenantMember).where(
@@ -257,9 +259,10 @@ async def create_invitation(body: InviteIn, request: Request,
                 data={"email": email, "role": body.role}, ip=client_ip(request))
     await s.commit()
     link = f"{get_settings().public_app_url.rstrip('/')}/invite/{token}"
-    from app.services.email import send_invite_email
-    emailed = await send_invite_email(email, body.full_name, tenant.name, link)
-    return {"id": str(inv.id), "invite_link": link, "emailed": emailed, "expires_at": inv.expires_at}
+    if await mail.send_invite(email, body.full_name.strip(), tenant.name, link, body.role):
+        inv.emailed = True
+        await s.commit()
+    return {"id": str(inv.id), "invite_link": link, "emailed": inv.emailed, "expires_at": inv.expires_at}
 
 
 @router.get("/invitations")
@@ -466,27 +469,25 @@ async def update_staff(user_id: uuid.UUID, body: StaffUpdateIn, request: Request
         tm.can_publish = body.can_publish
     if body.status:
         tm.status = body.status
+        await s.flush()
+        await sync_team(s, p.tenant_id)
     await audit(s, "team.update", actor=p.user, tenant_id=p.tenant_id, target_type="user", target_id=user_id,
                 data=body.model_dump(exclude_none=True), ip=client_ip(request))
     await s.commit()
+    if body.status == "suspended":
+        await manager.disconnect(user_id)
     return {"ok": True}
 
 
 @router.get("/settings")
 async def get_settings_(p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     t = await s.get(m.Tenant, p.tenant_id)
-    auths = (await s.execute(select(m.PublisherAuthorization).where(m.PublisherAuthorization.tenant_id == t.id)
-                             .order_by(m.PublisherAuthorization.created_at.desc()))).scalars().all()
     from app.services.signals import DEFAULT_RISK_DISCLOSURE
     return {
         "name": t.name, "status": t.status, "publishing_mode": t.publishing_mode, "plan": t.plan,
         "max_clients": t.max_clients, "subscription_status": t.subscription_status,
         "subscription_renews_on": t.subscription_renews_on, "contact_email": t.contact_email,
         "contact_phone": t.contact_phone, "default_risk_disclosure": t.default_risk_disclosure or DEFAULT_RISK_DISCLOSURE,
-        "authorizations": [{"id": str(a.id), "registration_type": a.registration_type,
-                            "registration_number": a.registration_number, "status": a.status,
-                            "review_notes": a.review_notes, "valid_until": a.valid_until, "created_at": a.created_at}
-                           for a in auths],
     }
 
 
@@ -507,25 +508,3 @@ async def update_settings(body: SettingsIn, request: Request, p: Principal = Dep
                 data=list(body.model_dump(exclude_none=True)), ip=client_ip(request))
     await s.commit()
     return {"ok": True}
-
-
-class AuthorizationIn(BaseModel):
-    registration_type: str = Field(pattern="^(SEBI_RA|SEBI_IA|OTHER)$")
-    registration_number: str = Field(min_length=3, max_length=64)
-    holder_name: str = Field(min_length=2, max_length=120)
-    valid_until: str | None = None
-
-
-@router.post("/authorizations", status_code=201)
-async def submit_authorization(body: AuthorizationIn, request: Request, p: Principal = Depends(require_broker_owner),
-                               s: AsyncSession = broker_db):
-    from datetime import date
-    a = m.PublisherAuthorization(tenant_id=p.tenant_id, registration_type=body.registration_type,
-                                 registration_number=body.registration_number.strip(), holder_name=body.holder_name,
-                                 valid_until=date.fromisoformat(body.valid_until) if body.valid_until else None)
-    s.add(a)
-    await s.flush()
-    await audit(s, "authorization.submit", actor=p.user, tenant_id=p.tenant_id, target_type="authorization",
-                target_id=a.id, ip=client_ip(request))
-    await s.commit()
-    return {"id": str(a.id)}

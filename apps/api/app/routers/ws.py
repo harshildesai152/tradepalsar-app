@@ -27,7 +27,7 @@ async def websocket(ws: WebSocket):
         if msg.get("type") != "auth":
             raise ValueError("auth first")
         payload = decode_token(msg.get("token", ""), "access")
-        principal = await load_principal(uuid.UUID(payload["sub"]), list(payload.get("amr", [])))
+        principal = await load_principal(payload)
         if principal.requires_mfa and "mfa" not in principal.amr:
             raise ValueError("mfa")
         if not principal.is_admin and (principal.kind not in ("broker", "client") or principal.member_status != "active"):

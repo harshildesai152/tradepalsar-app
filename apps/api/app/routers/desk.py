@@ -186,16 +186,12 @@ async def publish(body: PublishIn, request: Request, idempotency_key: str | None
             return row.response
     if not body.agreed:
         raise api_error(422, "AGREEMENT_REQUIRED", "Confirm the publishing statement.")
-    # Optional for an AP, who must be able to share a trade in one tap. A research analyst has to keep the reason on record:
-    # SEBI (Research Analysts) Regulations 2014, reg. 25(1)(iii).
-    if body.category == "RESEARCH" and not body.rationale.strip():
-        raise api_error(422, "REASON_REQUIRED", "Add a reason. SEBI asks research analysts to keep it on record.")
     if not body.channel_ids:
         raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one channel.")
     sig = await _save(s, p, body)
     sig.valid_until = calendar.trade_deadline(sig.validity, sig.expiry, m.utcnow())
     audience = svc.Audience("GROUPS", group_ids=list(dict.fromkeys(body.channel_ids)))
-    people = await svc.resolve_recipients(s, p.tenant_id, audience, platform=False)
+    people = await svc.resolve_recipients(s, p.tenant_id, audience)
     if not people:
         raise api_error(422, "NO_RECIPIENTS", "These channels have no active clients yet.")
     sig = await svc.publish(s, p, sig.id, audience, len(people), client_ip(request))

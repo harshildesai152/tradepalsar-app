@@ -37,7 +37,7 @@ async def test_push_delivery_failures_are_retried_then_marked_dead(client):
         d = (await s.execute(select(m.NotificationDelivery))).scalar_one()
         assert d.status == "failed" and d.attempts == 1 and "unavailable" in d.last_error
     # Lock-screen payload hides signal content by default.
-    assert calls[0]["title"] == "New trade signal" and "NIFTY" not in calls[0]["body"]
+    assert calls[0]["title"] == "New trade" and "NIFTY" not in calls[0]["body"]
     for _ in range(notify.MAX_PUSH_ATTEMPTS - 1):
         async with session_for(RLSContext.system()) as s:
             await s.execute(update(m.NotificationDelivery).values(next_attempt_at=m.utcnow()))

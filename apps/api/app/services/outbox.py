@@ -23,8 +23,9 @@ from sqlalchemy.orm import Session
 from app import models as m
 from app.config import get_settings
 from app.db import RLSContext, session_for
-from app.services import notify, signals as signal_svc, storage
-from app.services.chat import broker_side_ids, member_ids
+from app.services import email, notify, signals as signal_svc, storage
+from app.services.chat import broker_side_ids, link_to, member_ids
+from app.services.common import enqueue
 from app.services.realtime import manager
 
 logger = logging.getLogger(__name__)
@@ -44,10 +45,7 @@ async def _signal_and_recipients(s, signal_id: str):
     if sig is None:
         return None, [], None
     recips = list((await s.execute(select(m.SignalRecipient.user_id).where(m.SignalRecipient.signal_id == sig.id))).scalars())
-    publisher = await s.get(m.User, sig.publisher_id)
-    tenant = await s.get(m.Tenant, sig.tenant_id)
-    name = "Trade Pulsar" if tenant and tenant.kind == "platform" else (tenant.name if tenant else None)
-    return sig, recips, name or (publisher.full_name if publisher else None)
+    return sig, recips, (await s.get(m.Tenant, sig.tenant_id)).name
 
 
 async def handle_signal_published(s, payload: dict) -> None:
@@ -67,10 +65,10 @@ async def handle_signal_published(s, payload: dict) -> None:
     title = f"{sig.direction} {signal_svc.label_of(sig)}"
     entry = str(sig.entry_low) if sig.entry_low == sig.entry_high else f"{sig.entry_low}–{sig.entry_high}"
     await notify.create_notifications(s, recips, notify.NotificationSpec(
-        category="signal", event_type="NEW_SIGNAL", title=f"New signal: {title}",
+        category="signal", event_type="NEW_SIGNAL", title=f"New trade: {title}",
         body=f"Entry {entry}, stop loss {sig.stop_loss}, from {pub}",
-        link=f"/app/signals/{sig.id}", dedupe_key=f"signal:{sig.id}:v1",
-        push_title="New trade signal", push_body="Open Trade Pulsar to view it.", tenant_id=sig.tenant_id,
+        link=f"/open?trade={sig.id}", dedupe_key=f"signal:{sig.id}:v1",
+        push_title="New trade", push_body="Open Trade Pulsar to view it.", tenant_id=sig.tenant_id,
     ))
     team = await broker_side_ids(s, sig.tenant_id)
     await s.commit()
@@ -83,12 +81,12 @@ async def handle_signal_changed(s, event_type: str, payload: dict) -> None:
     if sig is None:
         return
     labels = {
-        "SIGNAL_MODIFIED": ("signal_update", "Signal modified"),
+        "SIGNAL_MODIFIED": ("signal_update", "Trade changed"),
         "SIGNAL_TARGET_UPDATE": ("signal_update", "Targets updated"),
         "SIGNAL_STOP_LOSS_UPDATE": ("signal_update", "Stop loss updated"),
-        "SIGNAL_CANCELLED": ("signal_cancel", "Signal cancelled"),
-        "SIGNAL_OUTCOME": ("signal_update", "Signal update"),
-        "SIGNAL_EXPIRED": ("signal_update", "Signal expired"),
+        "SIGNAL_CANCELLED": ("signal_cancel", "Trade cancelled"),
+        "SIGNAL_OUTCOME": ("signal_update", "Trade update"),
+        "SIGNAL_EXPIRED": ("signal_update", "Trade expired"),
     }
     category, label = labels[event_type]
     if event_type == "SIGNAL_OUTCOME":
@@ -96,7 +94,7 @@ async def handle_signal_changed(s, event_type: str, payload: dict) -> None:
         if payload.get("kind") == "TARGET" and st not in ("TARGET_HIT",):
             label = f"Target {payload.get('target_index')} achieved"
         else:
-            label = {"ENTRY": "Entry active", "BOOK": "Part of the position booked"}.get(payload.get("kind")) or {"TARGET_HIT": "Target hit, signal closed", "SL_HIT": "Stop loss hit", "CLOSED": "Signal closed"}.get(st, label)
+            label = {"ENTRY": "Entry active", "BOOK": "Part of the position booked"}.get(payload.get("kind")) or {"TARGET_HIT": "Last target hit, trade closed", "SL_HIT": "Stop loss hit", "CLOSED": "Trade closed"}.get(st, label)
     body = f"{sig.direction} {signal_svc.label_of(sig)} ({sig.ref})"
     if event_type == "SIGNAL_CANCELLED" and payload.get("reason"):
         body += f": {payload['reason'][:140]}"
@@ -105,7 +103,7 @@ async def handle_signal_changed(s, event_type: str, payload: dict) -> None:
     }.get(event_type, f"v{payload.get('version')}" if "version" in payload else f"outcome:{payload.get('seq')}")
     # Expiry is informational: in-app only, no push.
     await notify.create_notifications(s, recips, notify.NotificationSpec(
-        category=category, event_type=event_type, title=label, body=body, link=f"/app/signals/{sig.id}",
+        category=category, event_type=event_type, title=label, body=body, link=f"/open?trade={sig.id}",
         dedupe_key=f"signal:{sig.id}:{key_suffix}", push_title=label, push_body="Open Trade Pulsar to view the change.",
         tenant_id=sig.tenant_id,
     ), push=event_type != "SIGNAL_EXPIRED")
@@ -128,12 +126,18 @@ async def handle_message_created(s, payload: dict) -> None:
     important = msg.kind == "announcement"  # everyone is notified, online or not
     # Offline members get an in-app notification + push; online ones get the live event.
     event_type = "CHANNEL_ANNOUNCEMENT" if important else "GROUP_MESSAGE" if conv.kind == "group" else "NEW_MESSAGE"
-    title = f"{sender.full_name if sender else 'Someone'}" + (f" in {conv.title}" if conv.kind != "direct" and conv.title else "")
-    await notify.create_notifications(s, members if important else offline, notify.NotificationSpec(
-        category="announcement" if important else "message", event_type=event_type, title=title, body=(msg.body or "Sent an attachment")[:140],
-        link=f"/chat/{conv.id}", dedupe_key=f"message:{msg.id}" if important else f"conv:{conv.id}:unread:{msg.created_at.strftime('%Y%m%d%H')}",
-        push_title="New announcement" if important else "New message", push_body="Open Trade Pulsar to read it.", tenant_id=conv.tenant_id,
-    ))
+    team = set(await broker_side_ids(s, conv.tenant_id))
+    # Clients see the AP's name, and never each other's: "A member in Index options".
+    for_team = sender.full_name if sender else "Someone"
+    for_clients = (await s.get(m.Tenant, conv.tenant_id)).name if msg.sender_id in team else "A member"
+    where = f" in {conv.title}" if conv.kind != "direct" and conv.title else ""
+    told = members if important else offline
+    for people, who in (([u for u in told if u in team], for_team), ([u for u in told if u not in team], for_clients)):
+        await notify.create_notifications(s, people, notify.NotificationSpec(
+            category="announcement" if important else "message", event_type=event_type, title=f"{who}{where}"[:160], body=(msg.body or "Sent an attachment")[:140],
+            link=link_to(conv), dedupe_key=f"message:{msg.id}" if important else f"conv:{conv.id}:unread:{msg.created_at.strftime('%Y%m%d%H')}",
+            push_title="New announcement" if important else "New message", push_body="Open Trade Pulsar to read it.", tenant_id=conv.tenant_id,
+        ))
     await s.commit()
     await manager.publish_to_users(members, "message.new", data)
 
@@ -144,12 +148,23 @@ async def handle_announcement(s, payload: dict) -> None:
         return
     users = list((await s.execute(select(m.AnnouncementRecipient.user_id).where(m.AnnouncementRecipient.announcement_id == ann.id))).scalars())
     await notify.create_notifications(s, users, notify.NotificationSpec(
-        category="announcement", event_type="NEW_ANNOUNCEMENT", title=ann.title, body=ann.body[:200],
-        link="/notifications", dedupe_key=f"announcement:{ann.id}", push_title="New announcement",
+        category="announcement", event_type="NEW_ANNOUNCEMENT", title=ann.title, body=ann.body[:1500],
+        link="/open?page=alerts", dedupe_key=f"announcement:{ann.id}", push_title="New announcement",
         push_body="Open Trade Pulsar to read it.", tenant_id=ann.tenant_id,
     ))
     await s.commit()
     await manager.publish_to_users(users, "announcement.new", {"id": str(ann.id), "title": ann.title})
+
+
+async def handle_email(s, payload: dict) -> None:
+    user = await s.get(m.User, uuid.UUID(payload["user_id"]))
+    if user is None:
+        return
+    text, path = payload["button"]
+    status = await email.send(user.email, user.full_name, payload["title"], payload["title"], payload["lines"], (text, email.url(path)),
+                              note=payload.get("note", ""), kind=payload["kind"], user_id=user.id, notice=payload.get("notice", False))
+    if status == "failed":
+        raise email.EmailFailed("try again")
 
 
 async def handle_account_update(s, payload: dict) -> None:
@@ -159,6 +174,12 @@ async def handle_account_update(s, payload: dict) -> None:
         body=payload.get("body", ""), link=payload.get("link"), dedupe_key=payload["dedupe_key"],
         push_title=payload["title"], push_body=payload.get("body", "")[:120],
     ))
+    if payload.get("email") and get_settings().email_enabled:
+        pref = await s.get(m.NotificationPreference, uid)
+        if pref is None or pref.email_updates:
+            await enqueue(s, "EMAIL", {"user_id": str(uid), "kind": "notice", "notice": True, "title": payload["title"],
+                                       "lines": [payload["body"]] if payload.get("body") else [], "button": ["Open Trade Pulsar", payload.get("link") or "/"],
+                                       "note": "You can turn these emails off in the app, under Notifications."}, f"mail:{payload['dedupe_key']}")
     await s.commit()
     await manager.publish_to_users([uid], "notification.new", {"title": payload["title"]})
 
@@ -176,6 +197,8 @@ async def dispatch(s, ev: m.OutboxEvent) -> None:
         await handle_announcement(s, p)
     elif t in ("ACCOUNT_UPDATE", "ADMIN_ALERT"):
         await handle_account_update(s, p)
+    elif t == "EMAIL":
+        await handle_email(s, p)
     else:
         logger.warning("unknown outbox event %s", t)
 

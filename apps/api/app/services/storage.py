@@ -69,6 +69,8 @@ async def clean_up() -> None:
             delete(m.RefreshSession).where(or_(m.RefreshSession.expires_at < old(days=1), m.RefreshSession.revoked_at < old(days=30))),
             delete(m.NotificationDelivery).where(m.NotificationDelivery.status.in_(("sent", "dead")),
                                                  m.NotificationDelivery.created_at < old(days=30)),
+            delete(m.OneTimeLink).where(m.OneTimeLink.expires_at < now),
+            delete(m.EmailLog).where(m.EmailLog.created_at < old(days=90)),
             # Chosen in the message box but never sent.
             delete(m.MessageAttachment).where(m.MessageAttachment.message_id.is_(None), m.MessageAttachment.created_at < old(days=1)),
         ):

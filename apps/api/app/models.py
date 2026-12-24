@@ -77,6 +77,12 @@ class User(Base):
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = _ts(nullable=True, default=False)
     last_login_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
+    email_verified_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
+    # Access tokens issued before this moment no longer count (password changed, other devices signed out).
+    tokens_after: Mapped[datetime | None] = _ts(nullable=True, default=False)
+    mfa_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # a code works once
+    recovery_codes: Mapped[list] = mapped_column(Json, default=list)  # hashes of the unused ones
+    ui: Mapped[dict] = mapped_column(Json, default=dict)  # small display choices that follow the person
     created_at: Mapped[datetime] = _ts()
     __table_args__ = (
         CheckConstraint("platform_role IS NULL OR platform_role IN ('admin')", name="ck_users_platform_role"),
@@ -99,11 +105,46 @@ class RefreshSession(Base):
     created_at: Mapped[datetime] = _ts()
 
 
+class OneTimeLink(Base):
+    """A link sent by email: choose a new password, or confirm the address. Only the hash is stored."""
+
+    __tablename__ = "one_time_links"
+    id: Mapped[uuid.UUID] = _pk()
+    user_id: Mapped[uuid.UUID] = _fk("users.id", ondelete="CASCADE")
+    kind: Mapped[str] = mapped_column(String(16))  # reset|verify
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = _ts(default=False)
+    created_at: Mapped[datetime] = _ts()
+    __table_args__ = (CheckConstraint("kind IN ('reset','verify')", name="ck_otl_kind"),)
+
+
+class EmailLog(Base):
+    """That an email was sent, never what it said."""
+
+    __tablename__ = "email_log"
+    id: Mapped[uuid.UUID] = _pk()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))  # sent|failed|skipped
+    error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = _ts()
+    __table_args__ = (Index("ix_email_log_time", "created_at"),)
+
+
+class AppSecret(Base):
+    """Keys the app made for itself, encrypted with ENCRYPTION_KEY."""
+
+    __tablename__ = "app_secrets"
+    name: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value_enc: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _ts()
+
+
 # --- tenancy ------------------------------------------------------------------
 
 
 class Tenant(Base):
-    """A sub-broker's independent workspace. One special 'platform' tenant."""
+    """An AP's independent workspace. One special 'platform' tenant."""
 
     __tablename__ = "tenants"
     id: Mapped[uuid.UUID] = _pk()
@@ -179,6 +220,7 @@ class Invitation(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     status: Mapped[str] = mapped_column(String(16), default="pending")  # pending|accepted|revoked|expired
     invited_by: Mapped[uuid.UUID] = _fk("users.id")
+    emailed: Mapped[bool] = mapped_column(Boolean, default=False)  # the link went to this address, so using it proves the address
     expires_at: Mapped[datetime] = _ts(default=False)
     accepted_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
     accepted_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
@@ -210,23 +252,6 @@ class GroupMember(Base):
     added_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = _ts()
     __table_args__ = (UniqueConstraint("group_id", "user_id", name="uq_group_member"),)
-
-
-class PublisherAuthorization(Base):
-    """A broker's securities-advice registration, verified by an admin."""
-
-    __tablename__ = "publisher_authorizations"
-    id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = _fk("tenants.id", ondelete="CASCADE")
-    registration_type: Mapped[str] = mapped_column(String(32))  # SEBI_RA|SEBI_IA|OTHER|NONE
-    registration_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    holder_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    valid_until: Mapped[Any | None] = mapped_column(Date, nullable=True)
-    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending|verified|rejected
-    review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    reviewed_at: Mapped[datetime | None] = _ts(nullable=True, default=False)
-    created_at: Mapped[datetime] = _ts()
 
 
 class VerificationCheck(Base):
@@ -522,6 +547,7 @@ class NotificationPreference(Base):
     push_messages: Mapped[bool] = mapped_column(Boolean, default=True)
     push_announcements: Mapped[bool] = mapped_column(Boolean, default=True)
     show_details_in_push: Mapped[bool] = mapped_column(Boolean, default=False)
+    email_updates: Mapped[bool] = mapped_column(Boolean, default=True)
     updated_at: Mapped[datetime] = _ts()
 
 
