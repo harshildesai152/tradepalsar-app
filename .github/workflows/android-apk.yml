@@ -1,18 +1,59 @@
 name: Android APK
 
+# Demo APK: on every push to main that changes the screens. It is always at
+#   Releases > "Demo APK" > Trade-Pulsar-Demo.apk
+# Real app: once the website is online, put its address into Settings > Secrets and variables > Actions >
+#   Variables > TP_APP_URL, or start this by hand with app_url.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/web/src/components/desk/**"
+      - "apps/mobile/**"
+      - ".github/workflows/android-apk.yml"
   workflow_dispatch:
     inputs:
       app_url:
-        description: "Web app URL the APK opens (https)"
-        required: true
+        description: "Real app: address of the website (https). Empty = only the demo"
+        required: false
 
 permissions:
-  contents: read
+  contents: write # puts the APK into Releases
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  demo:
+    name: Demo APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the version number is the number of commits
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update -q && sudo apt-get install -y -q aapt apksigner zipalign dalvik-exchange libandroid-23-java default-jdk imagemagick
+      - name: Build
+        working-directory: apps/mobile/demo
+        run: npm ci && ./build.sh "$RUNNER_TEMP/Trade-Pulsar-Demo.apk" && aapt dump badging "$RUNNER_TEMP/Trade-Pulsar-Demo.apk" | head -3
+      - name: Put it into Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          note="Demo data, no server and no login. Built by GitHub from commit $GITHUB_SHA."
+          gh release view demo-apk >/dev/null 2>&1 || gh release create demo-apk --prerelease --title "Demo APK" --notes "$note"
+          gh release edit demo-apk --notes "$note"
+          gh release upload demo-apk "$RUNNER_TEMP/Trade-Pulsar-Demo.apk" --clobber
+
+  app:
+    name: Real app
+    if: inputs.app_url != '' || vars.TP_APP_URL != ''
+    runs-on: ubuntu-24.04
+    env:
+      TP_APP_URL: ${{ inputs.app_url || vars.TP_APP_URL }}
     defaults:
       run:
         working-directory: apps/mobile
@@ -25,16 +66,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Check URL
-        env:
-          TP_APP_URL: ${{ inputs.app_url }}
+      - name: Check the address
         run: |
-          case "$TP_APP_URL" in https://*) ;; *) echo "app_url must start with https://"; exit 1;; esac
+          case "$TP_APP_URL" in https://*) ;; *) echo "The address must start with https://"; exit 1;; esac
       - run: npm ci
-      - name: Sync web shell config
-        env:
-          TP_APP_URL: ${{ inputs.app_url }}
-        run: npx cap sync android
+      - run: npx cap sync android
       - name: Build debug APK
         working-directory: apps/mobile/android
         run: ./gradlew --no-daemon assembleDebug

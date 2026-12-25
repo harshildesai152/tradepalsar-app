@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Everything is inside the app. A WebView may refuse https addresses, even its own ones, without INTERNET;
      MainActivity answers every request itself and lets none out. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.tradepulsar.demo" android:versionCode="1" android:versionName="1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.tradepulsar.demo">
   <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.INTERNET" />
   <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:theme="@style/App" android:allowBackup="false">

@@ -1,0 +1,14 @@
+{
+  "name": "tradepulsar-demo-apk",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Builds the demo APK from the screens in apps/web. See build.sh.",
+  "dependencies": {
+    "@fontsource-variable/manrope": "5.2.8",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
