@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">Trade Pulsar Demo</string>
+  <color name="brand">#1D55E6</color>
+  <color name="bar">#101B33</color>
+  <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <item name="android:colorPrimary">@color/brand</item>
+    <item name="android:colorAccent">@color/brand</item>
+    <item name="android:statusBarColor">@color/bar</item>
+    <item name="android:navigationBarColor">@color/bar</item>
+    <item name="android:windowBackground">@android:color/white</item>
+  </style>
+</resources>
