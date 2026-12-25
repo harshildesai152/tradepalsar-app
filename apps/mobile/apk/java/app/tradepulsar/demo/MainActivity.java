@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -20,10 +21,15 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The demo of Trade Pulsar in a WebView. The page comes from this app's own files, never from the internet. */
+/**
+ * Trade Pulsar in a WebView. The pages are files inside this app, shown at https://(api_host)/_app/. So they
+ * have the same address as the backend: calls to /api/ and the session cookie work as on one website, and the
+ * backend needs no change. Only /api/ on that host goes to the internet; everything else is refused.
+ */
 public class MainActivity extends Activity {
-    private static final String HOST = "appassets.androidplatform.net"; // reserved by Google for files inside an app
+    private static final String PAGES = "/_app/";
     private static final int PICK = 1;
+    private String host;
     private WebView web;
     private ValueCallback<Uri[]> picked;
     private long backAt = -10000;
@@ -31,6 +37,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        host = getString(R.string.api_host);
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -40,7 +47,7 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new Pages());
         web.setWebChromeClient(new Files());
         setContentView(web);
-        web.loadUrl("https://" + HOST + "/index.html");
+        web.loadUrl("https://" + host + PAGES + "index.html");
     }
 
     private final class Pages extends WebViewClient {
@@ -50,9 +57,11 @@ public class MainActivity extends Activity {
             String scheme = url.getScheme();
             if (!"https".equals(scheme) && !"http".equals(scheme)) return null; // photos the page made itself (data:, blob:)
             String path = url.getPath();
-            if (HOST.equals(url.getHost()) && path != null && path.length() > 1) {
+            boolean ours = "https".equals(scheme) && host.equals(url.getHost()) && path != null;
+            if (ours && path.startsWith("/api/")) return null; // the backend answers
+            if (ours && path.startsWith(PAGES)) {
                 try {
-                    return new WebResourceResponse(typeOf(path), path.endsWith(".woff2") ? null : "utf-8", getAssets().open(path.substring(1)));
+                    return new WebResourceResponse(typeOf(path), path.endsWith(".woff2") ? null : "utf-8", getAssets().open(path.substring(PAGES.length())));
                 } catch (IOException missing) {
                     // answered below
                 }
@@ -62,7 +71,7 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, String url) {
-            return !HOST.equals(Uri.parse(url).getHost()); // the demo has no links to other places
+            return !url.startsWith("https://" + host + PAGES); // the app has no links to other places
         }
     }
 
@@ -125,6 +134,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         web.onPause();
+        CookieManager.getInstance().flush(); // the session, so the person stays signed in
     }
 
     @Override

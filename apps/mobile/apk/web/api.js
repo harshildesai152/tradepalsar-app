@@ -1,0 +1,147 @@
+// The Trade Pulsar website's own backend (Render) and its database (Neon). Its address is in
+// res/values/app.xml ("api_host"); this page runs on that address, so a path is enough:
+//
+//   import { api } from "./api.js";
+//   const { user } = await api.get("/api/auth/me");
+//
+// Every call is sent as the person who is signed in. An expired session leads back to the login page.
+
+const KEPT = "tradepulsar:signed-in"; // only says that a session may exist; the session itself is a cookie that scripts cannot read
+const WAKING = [502, 503, 504]; // Render's answers while a sleeping server starts, which takes about a minute
+const PATIENCE = 100000;
+
+let token = null;
+let checkedAt = 0;
+let refreshing = null;
+let ended = () => {};
+
+export class ApiError extends Error {
+  constructor(message, status = 0) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+function explain(status, detail) {
+  if (typeof detail === "string" && detail) return detail;
+  if (status === 422) return "Check what you typed and try again.";
+  if (status === 429) return "Too many tries. Wait a minute and try again.";
+  return "The server had a problem. Please try again.";
+}
+
+async function send(method, path, body, auth) {
+  const until = Date.now() + PATIENCE;
+  for (let tries = 1; ; tries += 1) {
+    if (navigator.onLine === false) throw new ApiError("No internet connection.");
+    let res = null;
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), Math.max(1000, until - Date.now()));
+    try {
+      res = await fetch(path, {
+        method,
+        headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(auth && token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        cache: "no-store",
+        signal: stop.signal,
+      });
+      if (!WAKING.includes(res.status)) {
+        const data = await res.json().catch(() => null);
+        if (!res.ok) throw new ApiError(explain(res.status, data?.detail), res.status);
+        return data;
+      }
+    } catch (e) {
+      if (e instanceof ApiError) throw e;
+      if (!res && tries >= 3 && Date.now() < until) throw new ApiError("Can't reach the server. Check your internet and try again.");
+    } finally {
+      clearTimeout(timer);
+    }
+    if (Date.now() + 3000 > until) throw new ApiError("The server is not answering. Try again in a minute.");
+    await wait(3000);
+  }
+}
+
+const mark = (on) => {
+  try {
+    if (on) localStorage.setItem(KEPT, "1");
+    else localStorage.clear(); // also the demo work of whoever was signed in
+  } catch {
+    /* storage is off: the person signs in each time */
+  }
+};
+const start = (data) => {
+  token = data.access_token;
+  checkedAt = Date.now();
+  mark(true);
+  return data.user;
+};
+const end = () => {
+  token = null;
+  mark(false);
+  ended();
+};
+
+/** Is the person still signed in? Returns the user, or null for "show the login page". Throws when the server can't be reached. */
+export async function restore() {
+  let kept = null;
+  try {
+    kept = localStorage.getItem(KEPT);
+  } catch {
+    /* storage is off */
+  }
+  if (!kept) {
+    fetch("/api/health").catch(() => {}); // wakes the server while the person types
+    return null;
+  }
+  try {
+    return await refresh();
+  } catch (e) {
+    if (e.status === 401) return null;
+    throw e;
+  }
+}
+
+function refresh() {
+  refreshing ??= send("POST", "/api/auth/refresh")
+    .then(start, (e) => {
+      if (e.status === 401) end();
+      throw e;
+    })
+    .finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+export const signIn = async (email, password) => start(await send("POST", "/api/auth/login", { email: email.trim(), password }));
+
+export function signOut() {
+  send("POST", "/api/auth/logout").catch(() => {});
+  end();
+}
+
+/** `fn` runs whenever the session is over: signed out, expired after 7 days, or the account was disabled. */
+export function onEnd(fn) {
+  ended = fn;
+  // Back on the screen after a while: ask the server again whether this person may still be here.
+  const look = () => !document.hidden && token && Date.now() - checkedAt > 10 * 60e3 && refresh().catch(() => {});
+  document.addEventListener("visibilitychange", look);
+  return () => document.removeEventListener("visibilitychange", look);
+}
+
+async function call(method, path, body) {
+  try {
+    return await send(method, path, body, true);
+  } catch (e) {
+    if (e.status !== 401) throw e;
+    await refresh(); // the access token lives 15 minutes
+    return send(method, path, body, true);
+  }
+}
+
+export const api = {
+  get: (path) => call("GET", path),
+  post: (path, body = {}) => call("POST", path, body),
+  put: (path, body = {}) => call("PUT", path, body),
+  patch: (path, body = {}) => call("PATCH", path, body),
+  delete: (path) => call("DELETE", path),
+};

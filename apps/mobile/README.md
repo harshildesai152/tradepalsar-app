@@ -7,9 +7,22 @@ Build: GitHub builds it (**Android APK** workflow) once the website is online an
 variable `TP_APP_URL`, or when the workflow is started with `app_url`. It produces an unsigned **debug** APK for
 testing only. A Play Store release needs a signing key and a release build.
 
-## Demo APK
-`demo/` is a separate small app (`app.tradepulsar.demo`) that needs no server: the AP, client and reviewer
-screens with demo data, kept on the phone. GitHub builds it on every push to
-`main` that changes the screens and puts it into **Releases > Demo APK**. `demo/build.sh` does the work and also runs
-by hand. `demo-debug.jks` (password `android`) is a test key like Android's own debug key; never use it for the real app.
-The demo cannot connect accounts or phones with each other. That needs the shell above and a running API.
+## APK with the website's login
+`apk/` is a small Android app that uses the **backend of the Trade Pulsar website** (Render) and its users (Neon).
+Nothing in that backend was changed for it.
+
+- Nobody sees a page before the server has accepted their email and password (`apk/web/Login.jsx`, `main.jsx`).
+- The address of the backend is `api_host` in `apk/res/values/app.xml`. The app talks to nothing else.
+- **The screens still show demo data.** To make one of them real, call the backend with `apk/web/api.js`:
+
+  ```js
+  import { api } from "./api.js";
+  const { user } = await api.get("/api/auth/me");
+  await api.post("/api/...", { any: "data" });
+  ```
+
+  The session, its renewal and the way back to the login page are handled there.
+
+GitHub builds it on every push to `main` that changes it and puts it into **Releases > Trade Pulsar APK**.
+`apk/build.sh` does the work and also runs by hand. `demo-debug.jks` (password `android`) is a test key like Android's
+own debug key, and everybody can read it. Before the app goes to clients it needs a private key, kept in GitHub's secrets.

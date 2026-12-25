@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <string name="app_name">Trade Pulsar Demo</string>
+  <string name="app_name">Trade Pulsar</string>
+  <!-- The backend of the Trade Pulsar website, without https:// and without a path. The app talks to nothing else. -->
+  <string name="api_host" translatable="false">tradepalsar-felf.onrender.com</string>
   <color name="brand">#1D55E6</color>
   <color name="bar">#101B33</color>
   <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">

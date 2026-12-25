@@ -3,7 +3,7 @@
 /**
  * TRADE PULSAR: AP app, client app and verification review                v8
  * ------------------------------------------------------------------
- *  <TradePulsar />                                  demo, saved in this browser only
+ *  <TradePulsar />                                  demo, saved in this browser only; with onSignOut it shows "Sign out"
  *  <TradePulsar app="ap" | "client" | "review" user backend feed start parts onSignOut />   real accounts
  *
  *  Sections: 1 icons · 2 market calendar · 3 instruments · 4 price engine
@@ -2714,7 +2714,7 @@ function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, d
 const DEMO_BROKERS = ["Demo Broker A", "Demo Broker B"];
 const NO_PARTS = {};
 
-function DemoRoot({ onReset }) {
+function DemoRoot({ onReset, onSignOut }) {
   const [boot] = useState(loadDemo);
   const [feed] = useState(() => createDemoFeed(boot?.spots));
   const [state, setState] = useState(() => boot?.state || seedState(feed));
@@ -2744,7 +2744,7 @@ function DemoRoot({ onReset }) {
       <ConfirmButton confirm="Tap again to clear" onConfirm={onReset} title="Reset"><Icon name="reset" /><span className="opt">Reset</span></ConfirmButton>
     </div>
   );
-  return <Desk app={app} state={state} user={user} act={act} system={system} feed={feed} isDemo brokers={DEMO_BROKERS} parts={NO_PARTS} demo={bar} />;
+  return <Desk app={app} state={state} user={user} act={act} system={system} feed={feed} isDemo brokers={DEMO_BROKERS} parts={NO_PARTS} demo={bar} onSignOut={onSignOut} />;
 }
 
 const noop = () => {};
@@ -2797,7 +2797,7 @@ export default function TradePulsar({ app = "ap", user = null, backend = null, f
   return (
     <div className="tp-root">
       <style>{CSS}</style>
-      {backend ? <LiveRoot key={`${app}:${user?.id}`} app={app} user={user} backend={backend} feed={feed} brokers={brokers} start={start} parts={parts} onSignOut={onSignOut} /> : <Safe key={round} onRetry={reset}><DemoRoot onReset={reset} /></Safe>}
+      {backend ? <LiveRoot key={`${app}:${user?.id}`} app={app} user={user} backend={backend} feed={feed} brokers={brokers} start={start} parts={parts} onSignOut={onSignOut} /> : <Safe key={round} onRetry={reset}><DemoRoot onReset={reset} onSignOut={onSignOut} /></Safe>}
     </div>
   );
 }

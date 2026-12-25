@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds the demo APK from the screens in apps/web, without Gradle or the Android SDK. GitHub runs the same file:
+# Builds the APK from the login in web/ and the screens in apps/web, without Gradle or the Android SDK. GitHub runs the same file:
 # .github/workflows/android-apk.yml. By hand, on Ubuntu:
 #   sudo apt install aapt apksigner zipalign dalvik-exchange libandroid-23-java default-jdk imagemagick
 #   npm ci && ./build.sh out.apk
 set -euo pipefail
 cd "$(dirname "$0")"
-out=$(realpath -m "${1:-Trade-Pulsar-Demo.apk}"); w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
+out=$(realpath -m "${1:-Trade-Pulsar.apk}"); w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
 jar=/usr/lib/android-sdk/platforms/android-23/android.jar; icon=../../web/public/icons
 mkdir -p "$w"/{assets,classes,res}; cp -r res/. "$w/res"
 for d in "mdpi 48" "hdpi 72" "xhdpi 96" "xxhdpi 144" "xxxhdpi 192"; do set -- $d
@@ -16,10 +16,11 @@ fonts=node_modules/@fontsource-variable/manrope/files
 cp web/index.html web/app.css "$w/assets"; cp "$fonts/manrope-latin-wght-normal.woff2" "$w/assets/latin.woff2"; cp "$fonts/manrope-latin-ext-wght-normal.woff2" "$w/assets/latin-ext.woff2"
 # one React for the screens and for this page, even when apps/web has its own copy
 node_modules/.bin/esbuild web/main.jsx --alias:react=./node_modules/react --alias:react-dom=./node_modules/react-dom --bundle --minify --charset=utf8 --jsx=automatic --target=chrome87 --define:process.env.NODE_ENV='"production"' --outfile="$w/assets/app.js" --log-level=warning
-javac -nowarn -source 8 -target 8 -Xlint:-options -bootclasspath $jar -d "$w/classes" java/app/tradepulsar/demo/*.java
+mkdir "$w/gen"; aapt package -m -J "$w/gen" -M AndroidManifest.xml -S "$w/res" -I $jar
+javac -nowarn -source 8 -target 8 -Xlint:-options -bootclasspath $jar -d "$w/classes" java/app/tradepulsar/demo/*.java "$w"/gen/app/tradepulsar/demo/R.java
 dalvik-exchange --dex --min-sdk-version=24 --output="$w/classes.dex" "$w/classes"
 n=$(git rev-list --count HEAD) # grows with every commit, so a phone accepts the new one as an update
-aapt package -f --version-code "$n" --version-name "1.0.$n" -M AndroidManifest.xml -S "$w/res" -A "$w/assets" -I $jar -0 arsc -F "$w/a.apk"
+aapt package -f --version-code "$n" --version-name "1.1.$n" -M AndroidManifest.xml -S "$w/res" -A "$w/assets" -I $jar -0 arsc -F "$w/a.apk"
 (cd "$w" && aapt add a.apk classes.dex >/dev/null)
 zipalign -p -f 4 "$w/a.apk" "$w/b.apk"
 apksigner sign --ks demo-debug.jks --ks-pass pass:android --min-sdk-version 24 --out "$out" "$w/b.apk"; rm -f "$out.idsig"

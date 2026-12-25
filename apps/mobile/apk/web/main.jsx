@@ -1,0 +1,47 @@
+import { useCallback, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import TradePulsar from "../../../web/src/components/desk/TradePulsar.jsx";
+import { onEnd, restore, signOut } from "./api.js";
+import Login, { Logo, useSlow } from "./Login.jsx";
+
+// Nothing of the app is shown until the server has said who this is.
+function App() {
+  const [user, setUser] = useState(undefined); // undefined: not known yet, null: signed out
+  const [error, setError] = useState("");
+  const slow = useSlow(user === undefined && !error);
+  const check = useCallback(() => {
+    setError("");
+    restore().then(setUser, (e) => setError(e.message));
+  }, []);
+  useEffect(() => {
+    const stop = onEnd(() => setUser(null));
+    check();
+    return stop;
+  }, [check]);
+
+  if (user) return <TradePulsar key={user.id} onSignOut={signOut} />; // the screens still show demo data; see README
+  if (user === null) return <Login onDone={setUser} />;
+  return (
+    <main className="gate">
+      <div className="wait" aria-live="polite">
+        <Logo />
+        <p>{error || (slow ? "The server is waking up. This can take about a minute." : "Opening Trade Pulsar")}</p>
+        {error && <button className="go" onClick={check}>Try again</button>}
+        {error && <button className="plain" onClick={signOut}>Sign in again</button>}
+      </div>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("r")).render(<App />);
+
+// The phone's back button (MainActivity): closes what is open, then goes to the first page. False = nothing left to close.
+const press = (selector) => {
+  const el = document.querySelector(selector);
+  if (el) el.click();
+  return !!el;
+};
+window.tpBack = () => press('.tp-modal > header button[aria-label="Close"]')
+  || press(".tp-shell.menu .tp-scrim")
+  || [...document.querySelectorAll('button.back[aria-label="Back to list"]')].some((b) => b.offsetParent && (b.click(), true))
+  || press('.tp-bottom-nav button:first-child:not([aria-current="page"])');
