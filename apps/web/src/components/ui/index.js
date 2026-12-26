@@ -198,19 +198,26 @@ export function Alert({ tone = "info", title, children, className }) {
 
 export function Modal({ open, onClose, title, children, footer, size = "md" }) {
   const ref = useRef(null);
+  const close = useRef(onClose);
+  useEffect(() => { close.current = onClose; });
+  // Only when it opens: most pages pass a new onClose with every letter typed, and the focus must stay where it is.
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement;
-    const onKey = (e) => e.key === "Escape" && onClose?.();
+    const onKey = (e) => e.key === "Escape" && close.current?.();
     document.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
-    setTimeout(() => ref.current?.querySelector("input,textarea,select,button")?.focus(), 30);
+    const timer = setTimeout(() => {
+      const box = ref.current;
+      if (box && !box.contains(document.activeElement)) (box.querySelector("input,textarea,select") || box.querySelector("button"))?.focus();
+    }, 30);
     return () => {
+      clearTimeout(timer);
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = "";
       prev?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
   if (!open) return null;
   const width = { sm: "sm:max-w-md", md: "sm:max-w-lg", lg: "sm:max-w-2xl" }[size];
   return (

@@ -34,6 +34,8 @@ export default function PendingPage() {
       : status === "rejected"
         ? "Trade Pulsar did not approve this application. Contact support if you think this is a mistake."
         : "Trade Pulsar is reviewing your application. You'll get access as soon as it's approved."
+    : me?.tenant && me.tenant.status !== "active"
+      ? `${me.tenant.name} is paused on Trade Pulsar at the moment. You get access again as soon as it is open.`
     : status === "suspended"
       ? "Your AP ended your access. Contact them if you think this is a mistake."
       : `${me?.tenant?.name || "Your AP"} needs to approve you before you can see trades. We tell you as soon as that happens.`;

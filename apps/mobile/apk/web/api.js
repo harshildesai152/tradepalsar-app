@@ -7,12 +7,14 @@
 // Every call is sent as the person who is signed in. An expired session leads back to the login page.
 
 const KEPT = "tradepulsar:signed-in"; // only says that a session may exist; the session itself is a cookie that scripts cannot read
+const LEAVING = "tradepulsar:sign-out"; // signed out on this phone, but the server has not heard of it: the cookie is still here
 const WAKING = [502, 503, 504]; // Render's answers while a sleeping server starts, which takes about a minute
 const PATIENCE = 100000;
 
 let token = null;
 let checkedAt = 0;
 let refreshing = null;
+let leaving = null;
 let ended = () => {};
 
 export class ApiError extends Error {
@@ -32,6 +34,7 @@ function explain(status, detail) {
 }
 
 async function send(method, path, body, auth) {
+  const mayRepeat = method === "GET" || path.startsWith("/api/auth/"); // anything else could be saved twice
   const until = Date.now() + PATIENCE;
   for (let tries = 1; ; tries += 1) {
     if (navigator.onLine === false) throw new ApiError("No internet connection.");
@@ -51,8 +54,10 @@ async function send(method, path, body, auth) {
         if (!res.ok) throw new ApiError(explain(res.status, data?.detail), res.status);
         return data;
       }
+      if (!mayRepeat) throw new ApiError("The server did not answer. Check whether it was saved before you try again.", res.status);
     } catch (e) {
       if (e instanceof ApiError) throw e;
+      if (!mayRepeat) throw new ApiError("The connection was lost. Check whether it was saved before you try again.");
       if (!res && tries >= 3 && Date.now() < until) throw new ApiError("Can't reach the server. Check your internet and try again.");
     } finally {
       clearTimeout(timer);
@@ -62,36 +67,32 @@ async function send(method, path, body, auth) {
   }
 }
 
-const mark = (on) => {
+/** Small notes that stay on the phone. Where that is switched off, the person signs in each time. */
+const note = (what, ...args) => {
   try {
-    if (on) localStorage.setItem(KEPT, "1");
-    else localStorage.clear(); // also the demo work of whoever was signed in
+    return localStorage[what](...args);
   } catch {
-    /* storage is off: the person signs in each time */
+    return null;
   }
 };
 const start = (data) => {
   token = data.access_token;
   checkedAt = Date.now();
-  mark(true);
+  note("setItem", KEPT, "1");
+  note("removeItem", LEAVING);
   return data.user;
 };
 const end = () => {
   token = null;
-  mark(false);
+  note("clear"); // also the demo work of whoever was signed in
   ended();
 };
 
 /** Is the person still signed in? Returns the user, or null for "show the login page". Throws when the server can't be reached. */
 export async function restore() {
-  let kept = null;
-  try {
-    kept = localStorage.getItem(KEPT);
-  } catch {
-    /* storage is off */
-  }
-  if (!kept) {
-    fetch("/api/health").catch(() => {}); // wakes the server while the person types
+  if (!note("getItem", KEPT)) {
+    if (note("getItem", LEAVING)) leave();
+    else fetch("/api/health").catch(() => {}); // wakes the server while the person types
     return null;
   }
   try {
@@ -104,7 +105,10 @@ export async function restore() {
 
 function refresh() {
   refreshing ??= send("POST", "/api/auth/refresh")
-    .then(start, (e) => {
+    .then((data) => {
+      if (leaving) throw new ApiError("You signed out.", 401); // while the answer was on its way
+      return start(data);
+    }, (e) => {
       if (e.status === 401) end();
       throw e;
     })
@@ -112,11 +116,25 @@ function refresh() {
   return refreshing;
 }
 
-export const signIn = async (email, password) => start(await send("POST", "/api/auth/login", { email: email.trim(), password }));
+export async function signIn(email, password) {
+  await leaving; // the answer to a sign-out removes the session cookie: coming later, it would end the new session
+  return start(await send("POST", "/api/auth/login", { email: email.trim(), password }));
+}
 
 export function signOut() {
-  send("POST", "/api/auth/logout").catch(() => {});
+  const renewal = refreshing; // the answer to it would bring the session back, so the sign-out comes after it
   end();
+  note("setItem", LEAVING, "1");
+  leave(renewal);
+}
+
+/** Tells the server. Without internet, that waits until the app is opened again. */
+function leave(after) {
+  leaving ??= Promise.resolve(after).catch(() => {})
+    .then(() => send("POST", "/api/auth/logout"))
+    .then(() => note("removeItem", LEAVING), (e) => { if (e.status) note("removeItem", LEAVING); })
+    .finally(() => { leaving = null; });
+  return leaving;
 }
 
 /** `fn` runs whenever the session is over: signed out, expired after 7 days, or the account was disabled. */

@@ -1,6 +1,9 @@
 @font-face{font-family:Manrope;font-weight:200 800;src:url(latin-ext.woff2) format("woff2");unicode-range:U+0100-02BA,U+1E00-1E9F,U+20A0-20C0,U+2113}
 @font-face{font-family:Manrope;font-weight:200 800;src:url(latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 html,body{margin:0;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
+/* The app replaces this text when it starts. Only a very old browser part of Android cannot run it: then the text appears instead of an empty page. */
+.old{margin:0;padding:38vh 28px 0;color:#3A4658;font:500 16px/1.5 sans-serif;text-align:center;visibility:hidden;animation:old 1ms 10s forwards}
+@keyframes old{to{visibility:visible}}
 .gate{box-sizing:border-box;min-height:100vh;display:grid;place-items:center;padding:24px 18px;background:#F4F6F9;color:#0E1726;font:500 15px/1.45 Manrope,system-ui,sans-serif}
 .gate *{box-sizing:border-box}
 .gate form{width:100%;max-width:400px;padding:28px 22px;border:1px solid #E3E8EF;border-radius:20px;background:#fff}

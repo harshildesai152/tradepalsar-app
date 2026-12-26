@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError
 from starlette.datastructures import Headers, MutableHeaders
 
 from app.config import get_settings
@@ -146,6 +147,13 @@ def create_app() -> FastAPI:
         field = ".".join(str(x) for x in first.get("loc", [])[1:]) or "request"
         return JSONResponse(status_code=422, content={"detail": {"code": "VALIDATION", "message": plain_error(first),
                                                                   "field": field}})
+
+    @app.exception_handler(DataError)
+    async def unusable(request: Request, exc: DataError):
+        """A character or number that the database can't hold, for example an invisible zero character in a pasted text."""
+        logger.warning("unusable input on %s %s: %s", request.method, request.url.path, str(exc.orig)[:200])
+        return JSONResponse(status_code=422, content={"detail": {
+            "code": "VALIDATION", "message": "This has a character that can't be saved, or a number that is too large."}})
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):

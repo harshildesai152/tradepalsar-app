@@ -19,7 +19,7 @@ from app.deps import Principal, api_error, client_ip, db_for, require_broker, re
 from app.security import new_token, token_hash
 from app.services import email as mail
 from app.services.chat import ensure_group_conversation, sync_group_members, sync_team
-from app.services.common import audit, enqueue, page_limit
+from app.services.common import Typed, audit, enqueue, page_limit
 from app.services.permissions import TRADE_CATEGORIES, require_category
 from app.services.realtime import manager
 
@@ -189,7 +189,7 @@ async def update_client(client_id: uuid.UUID, body: ClientUpdateIn, request: Req
         valid = set((await s.execute(select(m.ClientGroup.id).where(
             m.ClientGroup.id.in_(body.group_ids), m.ClientGroup.tenant_id == p.tenant_id))).scalars())
         if valid != set(body.group_ids):
-            raise api_error(422, "INVALID_GROUP", "One or more groups are not in your workspace.")
+            raise api_error(422, "INVALID_GROUP", "One or more channels are not in your workspace.")
         current = set((await s.execute(select(m.GroupMember.group_id).where(
             m.GroupMember.user_id == u.id, m.GroupMember.tenant_id == p.tenant_id))).scalars())
         for gid in valid - current:
@@ -217,7 +217,7 @@ async def update_client(client_id: uuid.UUID, body: ClientUpdateIn, request: Req
 
 class InviteIn(BaseModel):
     email: EmailStr
-    full_name: str = Field(min_length=2, max_length=120)
+    full_name: Typed = Field(min_length=2, max_length=120)
     phone: str | None = Field(default=None, max_length=32)
     role: str = Field(default="client", pattern="^(client|staff)$")
     group_ids: list[uuid.UUID] = []
@@ -244,7 +244,7 @@ async def create_invitation(body: InviteIn, request: Request,
         valid = set((await s.execute(select(m.ClientGroup.id).where(
             m.ClientGroup.id.in_(body.group_ids), m.ClientGroup.tenant_id == p.tenant_id))).scalars())
         if valid != set(body.group_ids):
-            raise api_error(422, "INVALID_GROUP", "One or more groups are not in your workspace.")
+            raise api_error(422, "INVALID_GROUP", "One or more channels are not in your workspace.")
     # Revoke an older pending invite for the same email so only one link works.
     for old in (await s.execute(select(m.Invitation).where(m.Invitation.tenant_id == p.tenant_id,
                                                           m.Invitation.email == email, m.Invitation.status == "pending"))).scalars():
@@ -294,7 +294,7 @@ async def revoke_invitation(inv_id: uuid.UUID, request: Request,
 
 
 class GroupIn(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
+    name: Typed = Field(min_length=2, max_length=80)
     description: str | None = Field(default=None, max_length=280)
     clients_can_post: bool = False
     category: str | None = Field(default=None, pattern="^(OPERATIONAL|BROKER|RESEARCH|EDUCATION|MARKET)$")
@@ -321,7 +321,7 @@ async def create_group(body: GroupIn, request: Request, p: Principal = Depends(r
     exists = (await s.execute(select(m.ClientGroup.id).where(m.ClientGroup.tenant_id == p.tenant_id,
                                                              func.lower(m.ClientGroup.name) == body.name.strip().lower()))).first()
     if exists:
-        raise api_error(409, "GROUP_EXISTS", "A group with this name already exists.")
+        raise api_error(409, "GROUP_EXISTS", "A channel with this name already exists.")
     if body.category:
         await require_category(s, await s.get(m.Tenant, p.tenant_id), body.category)
     g = m.ClientGroup(category=body.category or "BROKER",
@@ -339,7 +339,7 @@ async def create_group(body: GroupIn, request: Request, p: Principal = Depends(r
 async def _get_group(s, p, group_id) -> m.ClientGroup:
     g = await s.get(m.ClientGroup, group_id)
     if g is None or g.tenant_id != p.tenant_id or g.archived_at is not None:
-        raise api_error(404, "NOT_FOUND", "Group not found.")
+        raise api_error(404, "NOT_FOUND", "Channel not found.")
     return g
 
 
@@ -351,7 +351,7 @@ async def update_group(group_id: uuid.UUID, body: GroupIn, request: Request, p: 
         raise api_error(409, "CATEGORY_FIXED", "The channel type cannot change after it is created.")
     if (await s.execute(select(m.ClientGroup.id).where(m.ClientGroup.tenant_id == p.tenant_id, m.ClientGroup.id != g.id,
                                                        func.lower(m.ClientGroup.name) == body.name.strip().lower()))).first():
-        raise api_error(409, "GROUP_EXISTS", "A group with this name already exists.")
+        raise api_error(409, "GROUP_EXISTS", "A channel with this name already exists.")
     g.name, g.description, g.clients_can_post = body.name.strip(), body.description, body.clients_can_post
     await ensure_group_conversation(s, g)
     await audit(s, "group.update", actor=p.user, tenant_id=p.tenant_id, target_type="group", target_id=g.id, ip=client_ip(request))
@@ -359,10 +359,18 @@ async def update_group(group_id: uuid.UUID, body: GroupIn, request: Request, p: 
     return {"ok": True}
 
 
+async def _no_live_trades(s: AsyncSession, g: m.ClientGroup) -> None:
+    live = (await s.execute(select(m.Signal.id).join(m.SignalAudience, m.SignalAudience.signal_id == m.Signal.id).where(
+        m.SignalAudience.group_id == g.id, m.Signal.status.in_(m.LIVE_SIGNAL_STATUSES)).limit(1))).first()
+    if live:
+        raise api_error(409, "LIVE_TRADES", "Close this channel's live trades first.")
+
+
 @router.delete("/groups/{group_id}")
 async def archive_group(group_id: uuid.UUID, request: Request, p: Principal = Depends(require_broker),
                         s: AsyncSession = broker_db):
     g = await _get_group(s, p, group_id)
+    await _no_live_trades(s, g)
     g.archived_at = m.utcnow()
     g.name = f"{g.name} (archived {g.archived_at:%Y-%m-%d %H%M%S})"[:80]
     await audit(s, "group.archive", actor=p.user, tenant_id=p.tenant_id, target_type="group", target_id=g.id, ip=client_ip(request))
@@ -376,12 +384,9 @@ async def set_group_archived(group_id: uuid.UUID, request: Request, archived: bo
     """Archive or restore a channel. History and members are kept."""
     g = await s.get(m.ClientGroup, group_id)
     if g is None or g.tenant_id != p.tenant_id:
-        raise api_error(404, "NOT_FOUND", "Group not found.")
+        raise api_error(404, "NOT_FOUND", "Channel not found.")
     if archived:
-        live = (await s.execute(select(m.Signal.id).join(m.SignalAudience, m.SignalAudience.signal_id == m.Signal.id).where(
-            m.SignalAudience.group_id == g.id, m.Signal.status.in_(m.LIVE_SIGNAL_STATUSES)).limit(1))).first()
-        if live:
-            raise api_error(409, "LIVE_TRADES", "Close this channel's live trades first.")
+        await _no_live_trades(s, g)
     g.archived_at = m.utcnow() if archived else None
     await audit(s, "group.archive" if archived else "group.restore", actor=p.user, tenant_id=p.tenant_id, target_type="group",
                 target_id=g.id, data={"name": g.name}, ip=client_ip(request))
@@ -492,10 +497,10 @@ async def get_settings_(p: Principal = Depends(require_broker), s: AsyncSession 
 
 
 class SettingsIn(BaseModel):
-    name: str | None = Field(default=None, min_length=2, max_length=120)
+    name: Typed | None = Field(default=None, min_length=2, max_length=120)
     contact_email: EmailStr | None = None
     contact_phone: str | None = Field(default=None, max_length=32)
-    default_risk_disclosure: str | None = Field(default=None, min_length=40, max_length=4000)
+    default_risk_disclosure: Typed | None = Field(default=None, min_length=40, max_length=4000)
 
 
 @router.patch("/settings")

@@ -16,7 +16,7 @@ from app.db import RLSContext, session_for
 from app.deps import Principal, api_error, client_ip, current_principal, db_for, require_broker, require_member
 from app.routers.chat import DirectIn, open_direct
 from app.services import calendar, desk, reference, signals as svc
-from app.services.common import RateLimiter, audit, new_signal_ref, page_limit, plain_json
+from app.services.common import Moment, RateLimiter, audit, new_signal_ref, page_limit, plain_json
 
 router = APIRouter(prefix="/api/desk", tags=["desk"])
 broker_db = db_for(require_broker)
@@ -74,7 +74,7 @@ async def find_conversation(channel_id: uuid.UUID | None = None, client_id: uuid
 
 
 @router.get("/messages")
-async def some_messages(request: Request, before: datetime | None = None, conversation_id: uuid.UUID | None = None, channel_id: uuid.UUID | None = None,
+async def some_messages(request: Request, before: Moment | None = None, conversation_id: uuid.UUID | None = None, channel_id: uuid.UUID | None = None,
                         client_id: uuid.UUID | None = None, limit: int = 50,
                         p: Principal = Depends(require_member), s: AsyncSession = db_for(require_member)):
     """One conversation, newest page first. `desk.messages` only looks at conversations the caller belongs to."""

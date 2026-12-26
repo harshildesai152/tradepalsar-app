@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, ShieldCheck } from "lucide-react";
 import AppShell from "@/components/shell/AppShell";
 import { Button, Card, EmptyState, ErrorState, Input, LoadingList, PageHeader, Select, cx } from "@/components/ui";
@@ -19,22 +19,27 @@ function Inner() {
   const [st, setSt] = useState({ loading: true, error: null, more: false, done: false });
   const [open, setOpen] = useState(null);
 
+  const newest = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++newest.current;
     setSt({ loading: true, error: null, more: false, done: false });
     try {
       const d = await get(`/api/admin/audit-logs${qs({ action, limit: 100 })}`);
+      if (mine !== newest.current) return; // the choice changed in the meantime
       setRows(d);
       setSt({ loading: false, error: null, more: false, done: d.length < 100 });
     } catch (error) {
-      setSt({ loading: false, error, more: false, done: true });
+      if (mine === newest.current) setSt({ loading: false, error, more: false, done: true });
     }
   }, [action]);
   useEffect(() => { load(); }, [load]);
 
   async function more() {
+    const mine = newest.current;
     setSt((s) => ({ ...s, more: true }));
     try {
       const d = await get(`/api/admin/audit-logs${qs({ action, limit: 100, before: rows.at(-1).created_at })}`);
+      if (mine !== newest.current) return;
       setRows((x) => [...x, ...d]);
       setSt((s) => ({ ...s, more: false, done: d.length < 100 }));
     } catch {
@@ -62,7 +67,7 @@ function Inner() {
                   <ChevronRight className={cx("mt-0.5 size-4 shrink-0 text-faint transition-transform", open === r.id && "rotate-90")} />
                   <span className="min-w-0 flex-1">
                     <span className="font-mono text-[12.5px] font-semibold text-ink">{r.action}</span>
-                    <span className="block text-[12.5px] text-muted">{r.actor_email || "system"}{r.target_type ? ` → ${r.target_type} ${r.target_id?.slice(0, 8)}` : ""}{r.ip ? ` · ${r.ip}` : ""}</span>
+                    <span className="block text-[12.5px] text-muted">{r.actor_email || "system"}{r.target_type ? ` → ${r.target_type} ${r.target_id?.slice(0, 8) || ""}` : ""}{r.ip ? ` · ${r.ip}` : ""}</span>
                   </span>
                   <span className="whitespace-nowrap text-[12px] text-muted">{fmtDateTime(r.created_at)}</span>
                 </button>

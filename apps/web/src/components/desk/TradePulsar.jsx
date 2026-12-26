@@ -264,6 +264,17 @@ const num = (n, d = 2) => Number(n || 0).toLocaleString("en-IN", { minimumFracti
 const inr = (n, d = 2) => `₹${num(n, d)}`;
 const signed = (n, d = 2) => `${n > 0 ? "+" : n < 0 ? "−" : ""}₹${num(Math.abs(n), d)}`;
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** Some phones refuse the modern way of copying: then the old one. Throws when neither works. */
+export const copyText = async (text) => {
+  try { await navigator.clipboard.writeText(text); return; } catch { /* the old way */ }
+  const box = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+  box.style.cssText = "position:fixed;top:0;opacity:0";
+  document.body.append(box);
+  box.select();
+  const done = document.execCommand("copy");
+  box.remove();
+  if (!done) throw new Error("not copied");
+};
 const uid = (p) => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 /* ================= 4. PRICE ENGINE (separate from chat and trades) ================= */
@@ -357,6 +368,7 @@ function useMarketData(feed, keys) {
     let timer;
     let lastBeat = Date.now();
     const open = () => {
+      let up = false;
       const mine = {};
       link.current = mine;
       const active = () => !stopped && link.current === mine;
@@ -364,6 +376,7 @@ function useMarketData(feed, keys) {
         onStatus(s) {
           if (!active()) return;
           if (s === "connected") {
+            up = true;
             retry = 0;
             lastBeat = Date.now();
             setStatus("connected");
@@ -383,10 +396,20 @@ function useMarketData(feed, keys) {
         },
       });
       Object.assign(mine, { subscribe: conn.subscribe, close: conn.close });
+      // The feed may have answered before connect() returned.
+      if (link.current !== mine) conn.close();
+      else if (up) conn.subscribe(keysRef.current.split(","));
     };
     open();
     const watchdog = setInterval(() => {
-      if (Date.now() - lastBeat > STALE_MS) setStatus((s) => (s === "connected" ? "stale" : s));
+      const quiet = Date.now() - lastBeat;
+      if (quiet > STALE_MS) setStatus((s) => (s === "connected" ? "stale" : s));
+      // A line can look open and carry nothing, for example after a change from Wi-Fi to mobile data: start a new one.
+      if (quiet > 3 * STALE_MS && link.current && marketPhase(marketNow()) === "open") {
+        lastBeat = Date.now();
+        link.current.close?.();
+        open();
+      }
     }, 3000);
     return () => {
       stopped = true;
@@ -1329,11 +1352,12 @@ function useFill(ref) {
       const nav = parseFloat(getComputedStyle(el.closest(".tp-main")).paddingBottom) || 0;
       const box = scrollParent(el);
       const top = el.getBoundingClientRect().top + (box ? box.scrollTop - box.getBoundingClientRect().top : window.scrollY);
-      el.style.height = `${Math.max(380, Math.floor((box ? box.clientHeight : window.innerHeight) - top - nav))}px`;
+      el.style.height = `${Math.max(el.closest("[data-typing]") ? 240 : 380, Math.floor((box ? box.clientHeight : window.innerHeight) - top - nav))}px`;
     };
     fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    const later = () => requestAnimationFrame(fit); // after Shell has seen whether the keyboard is open
+    window.addEventListener("resize", later);
+    return () => window.removeEventListener("resize", later);
   }, [ref]);
 }
 
@@ -1429,6 +1453,7 @@ function Thread({ older, title, sub, headerActions, messages, meId, nameOf, trad
     try { setImage(backend ? { src: URL.createObjectURL(f), file: f } : { src: await readImage(f) }); }
     catch { toast("This image could not be added. Try another one.", "error"); }
   };
+  useEffect(() => () => { if (image?.file) URL.revokeObjectURL(image.src); }, [image]);
   const submit = async (ev) => {
     ev.preventDefault();
     if (busy || !(text.trim() || image)) return;
@@ -1493,7 +1518,7 @@ function Thread({ older, title, sub, headerActions, messages, meId, nameOf, trad
             <input ref={file} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={pickImage} />
             <button type="button" className="ic" onClick={() => file.current.click()} aria-label="Add photo"><Icon name="image" /></button>
             {canAnnounce && <button type="button" className={`ic ${announce ? "on" : ""}`} aria-pressed={announce} onClick={() => setAnnounce(!announce)} aria-label="Send as announcement" title="Send as announcement"><Icon name="megaphone" /></button>}
-            <input value={text} maxLength={2000} onChange={(ev) => setText(ev.target.value)} placeholder={announce ? "Write an announcement" : "Write a message"} aria-label="Message" />
+            <input value={text} maxLength={2000} onChange={(ev) => setText(ev.target.value)} placeholder={announce ? "Announcement" : "Message"} aria-label="Message" />
             <button className="ic send" disabled={busy || !(text.trim() || image)} aria-label="Send"><Icon name="send" /></button>
           </div>
         </form>
@@ -1620,11 +1645,31 @@ function Notifications({ notices, trades, onOpen, muted = [], muteOptions }) {
 }
 
 /* ---- app frame ---- */
+/** With the phone's keyboard open there is little room left: the menu at the bottom makes way for what is being typed. */
+function useKeyboard(shell) {
+  useEffect(() => {
+    let wide = window.innerWidth;
+    let tall = window.innerHeight;
+    const look = () => {
+      if (window.innerWidth !== wide) { wide = window.innerWidth; tall = 0; } // the phone was turned
+      tall = Math.max(tall, window.innerHeight);
+      const el = document.activeElement;
+      const typing = tall - window.innerHeight > 150 && /^(INPUT|TEXTAREA)$/.test(el?.tagName);
+      shell.current.toggleAttribute("data-typing", typing);
+      if (typing) requestAnimationFrame(() => requestAnimationFrame(() => el.scrollIntoView({ block: "nearest" })));
+    };
+    window.addEventListener("resize", look);
+    return () => window.removeEventListener("resize", look);
+  }, [shell]);
+}
+
 function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, footer }) {
   const [menu, setMenu] = useState(false);
   const { onSignOut } = useApp();
   const m = useContext(MarketContext);
+  const shell = useRef(null);
   const main = useRef(null);
+  useKeyboard(shell);
   const go = (id) => { setMenu(false); setPage(id); };
   useEffect(() => {
     const box = scrollParent(main.current);
@@ -1638,7 +1683,7 @@ function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, foo
     </button>
   );
   return (
-    <div className={`tp-shell ${menu ? "menu" : ""}`}>
+    <div className={`tp-shell ${menu ? "menu" : ""}`} ref={shell}>
       <div className="tp-scrim" onClick={() => setMenu(false)} />
       <nav className="tp-side-nav" aria-label="Main">
         <div className="tp-brand"><span><Icon name="channels" /></span><div><b>Trade Pulsar</b><small>{brand}</small></div></div>
@@ -1651,7 +1696,7 @@ function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, foo
           <h1>{current?.label}</h1>
           <div><LinkPill /><FeedPill /><MarketPill now={now} /><button className="tp-bell" aria-label={`Notifications, ${bell} new`} onClick={() => go("alerts")}><Icon name="bell" />{bell > 0 && <i>{bell}</i>}</button></div>
         </header>
-        {!m.live && m.status !== "connecting" && <p className="tp-banner"><Icon name="alert" /> {m.delayed ? "Prices are delayed, not live. Trades won't update from them." : m.status === "none" ? (manualNote || "Live prices are not connected yet.") : "Live prices have stopped. Showing the last known prices in grey until the connection is back."}</p>}
+        {!m.live && m.status !== "connecting" && <p className="tp-banner"><Icon name="alert" /> {m.delayed ? "Prices are delayed, not live. Trades won't update from them." : m.status === "none" ? (manualNote || "Live prices are not connected yet.") : m.status === "stale" && marketPhase(now) === "closed" ? "The market is closed. These are the last known prices." : "Live prices have stopped. Showing the last known prices in grey until the connection is back."}</p>}
         <Safe key={page}>{children}</Safe>
       </main>
       <nav className="tp-bottom-nav" aria-label="Quick">
@@ -1737,7 +1782,7 @@ const strikeKeys = ({ value, all, from, write }) => (ev) => {
   const now = Number(value);
   if (!(now > 0)) { write(from); return; }
   const up = ev.key === "ArrowUp";
-  const next = up ? all.findIndex((k) => k > now) : all.findLastIndex((k) => k < now);
+  const next = up ? all.findIndex((k) => k > now) : all.filter((k) => k < now).length - 1;
   if (next >= 0) write(all[Math.max(0, Math.min(all.length - 1, next + (ev.shiftKey ? 9 : 0) * (up ? 1 : -1)))]);
 };
 /** Whole numbers: lots, quantity, lot size */
@@ -1780,6 +1825,8 @@ function PublishTrade({ view, draft, go }) {
   const expiries = f.segment === "EQ" ? [] : getExpiries(u, f.segment);
   const expiry = expiries.includes(f.expiry) ? f.expiry : expiries[0] || null;
   const strike = f.segment === "OPT" ? Number(f.strike) || (spot ? atmStrike(u, spot, expiry) : null) : null;
+  // The strike on the screen is the one that is meant. Only worked out again and again, it would move with the index while the AP writes.
+  if (f.segment === "OPT" && !f.strike && strike) set({ strike });
   const exchange = f.segment === "EQ" ? (u.exchanges.includes(f.exchange) ? f.exchange : u.exchanges[0]) : u.fno;
   const c = { symbol: f.symbol, segment: f.segment, exchange, expiry, strike, optionType: f.segment === "OPT" ? f.optionType : null };
   const ready = f.segment === "EQ" || (expiry && (f.segment === "FUT" || strike));
@@ -1789,7 +1836,7 @@ function PublishTrade({ view, draft, go }) {
   const lotSize = knownLot ?? Math.floor(Number(f.lotSize) || 0);
   const listedStrikes = strikesOf(u, expiry);
   const badStrike = strike && !isStrike(u, expiry, strike);
-  const nearStrikes = badStrike ? [listedStrikes.findLast((k) => k < strike), listedStrikes.find((k) => k > strike)].filter(Boolean).join(" or ") : "";
+  const nearStrikes = badStrike ? [listedStrikes.filter((k) => k < strike).pop(), listedStrikes.find((k) => k > strike)].filter(Boolean).join(" or ") : "";
   // Without a price the strike starts at the one used last, or in the middle of the list, which is close to the market.
   const firstStrike = view.trades.find((t) => t.symbol === f.symbol && t.segment === "OPT" && listedStrikes.includes(t.strike))?.strike ?? listedStrikes[Math.floor(listedStrikes.length / 2)];
   const ladder = spot ? strikeLadder(u, spot, expiry) : [];
@@ -1845,6 +1892,8 @@ function PublishTrade({ view, draft, go }) {
     if (ok) { toast(`Published to ${plural(audience, "client")}`); go("active", { tab: "LIVE" }); }
   };
 
+  // Not every expiry has every strike: then the nearest one is chosen.
+  const setExpiry = (x) => set({ expiry: x, ...(spot && strike && !isStrike(u, x, strike) ? { strike: atmStrike(u, strike, x) } : {}) });
   const pick = (id, on) => setF((x) => ({ ...x, channelIds: on ? [...new Set([...x.channelIds, id])] : x.channelIds.filter((i) => i !== id) }));
   const setDefault = async (ch) => {
     const on = !ch.byDefault;
@@ -1868,7 +1917,7 @@ function PublishTrade({ view, draft, go }) {
         {f.segment === "EQ" && <Field label="Exchange"><Segmented label="Exchange" value={exchange} options={u.exchanges.map((x) => [x, x])} onChange={(x) => set({ exchange: x })} /></Field>}
         {f.segment !== "EQ" && (
           <div className="tp-row">
-            <Field label="Expiry"><select value={expiry || ""} onChange={(ev) => set({ expiry: ev.target.value })}>{expiries.map((x) => <option key={x} value={x}>{fmtExpiry(x)} ({daysTo(x) ? `${daysTo(x)}d` : "today"})</option>)}{!expiries.length && <option value="">None listed</option>}</select></Field>
+            <Field label="Expiry"><select value={expiry || ""} onChange={(ev) => setExpiry(ev.target.value)}>{expiries.map((x) => <option key={x} value={x}>{fmtExpiry(x)} ({daysTo(x) ? `${daysTo(x)}d` : "today"})</option>)}{!expiries.length && <option value="">None listed</option>}</select></Field>
             {f.segment === "OPT" && <Field label="Strike">{spot ? <select value={strike || ""} onChange={(ev) => set({ strike: Number(ev.target.value) })}>{strikes.map((k) => <option key={k} value={k}>{k}{k === atmStrike(u, spot, expiry) ? " (ATM)" : ""}</option>)}</select>
               : <><input inputMode="decimal" maxLength={9} autoComplete="off" list="tp-strikes" value={f.strike ?? ""} placeholder={String(firstStrike ?? 26000)} onChange={(ev) => set({ strike: ev.target.value.replace(/[^\d.]/g, "") })}
                 onKeyDown={listedStrikes.length ? strikeKeys({ value: f.strike, all: listedStrikes, from: firstStrike, write: (k) => set({ strike: String(k) }) })
@@ -2134,7 +2183,7 @@ function MyClients({ view, go }) {
   const [edit, setEdit] = useState(null);
   const verified = isVerified(view.ap, now);
   const link = `${window.location.origin}/join/${view.ap.inviteCode}`;
-  const copy = async (text) => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Could not copy. Select the text and copy it.", "error"); } };
+  const copy = async (text) => { try { await copyText(text); toast("Copied"); } catch { toast("Could not copy. Select the text and copy it.", "error"); } };
   const of = (status) => view.clients.filter((c) => c.status === status);
   const shown = of(f).filter((c) => c.name.toLowerCase().includes(q.trim().toLowerCase()));
   const channelsOf = (c) => view.channels.filter((ch) => !ch.archived && ch.memberIds.includes(c.id));
@@ -2241,13 +2290,14 @@ function RegistrationForm({ ap, onClose }) {
 
 function Complaints({ items, onReply }) {
   const [text, setText] = useState({});
+  const reply = async (id, resolve) => { if (await onReply(id, text[id] || "", resolve)) setText((x) => ({ ...x, [id]: "" })); };
   if (!items.length) return <Empty icon="flag" title="No complaints" />;
   return items.map((g) => (
     <div key={g.id} className="tp-complaint">
       <header><b>{g.subject}</b><Badge cls={g.status === "open" ? "pending" : "win"}>{g.status === "open" ? "Open" : "Resolved"}</Badge></header>
       {g.thread.map((x, i) => <p key={i}><small>{x.by}, {fmtWhen(x.at)}</small>{x.text}</p>)}
       {onReply && g.status === "open" && <div className="tp-replybox"><input value={text[g.id] || ""} placeholder="Write a reply" aria-label="Reply" onChange={(ev) => setText({ ...text, [g.id]: ev.target.value })} />
-        <button className="tp-btn" onClick={() => onReply(g.id, text[g.id] || "", false)}>Reply</button><button className="tp-btn primary" onClick={() => onReply(g.id, text[g.id] || "", true)}>Reply and resolve</button></div>}
+        <button className="tp-btn" onClick={() => reply(g.id, false)}>Reply</button><button className="tp-btn primary" onClick={() => reply(g.id, true)}>Reply and resolve</button></div>}
     </div>
   ));
 }
@@ -2555,7 +2605,7 @@ function ReviewApp({ state }) {
               const st = stepState(ap, s, now);
               const c = ap.checks[s];
               const id = `${ap.id}:${s}`;
-              const decide = (approve) => act({ type: "verify.decide", apId: ap.id, step: s, approve, note: notes[id] || "" });
+              const decide = async (approve) => { if (await act({ type: "verify.decide", apId: ap.id, step: s, approve, note: notes[id] || "" })) setNotes((x) => ({ ...x, [id]: "" })); };
               return (
                 <li key={s}><div className="tx"><b>{STEPS[s].label}</b><small>{c ? <>{c.value}, {backend ? <button className="tp-link" onClick={() => openDoc(c)}>{c.docName}</button> : c.docName}</> : "Nothing sent"}</small></div>
                   <Badge cls={CHECK_TEXT[st][0]}>{CHECK_TEXT[st][1]}</Badge>
@@ -2638,7 +2688,7 @@ const STORE_KEY = "tradepulsar:v8:demo";
 const loadDemo = () => {
   try {
     const d = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (!d?.state?.trades || istDate(d.savedAt) !== istDate(Date.now())) return null;
+    if (!Object.keys(EMPTY_STATE).every((k) => Array.isArray(d?.state?.[k])) || istDate(d.savedAt) !== istDate(Date.now())) return null;
     startDemoClock(d.market);
     return d;
   } catch { return null; }
@@ -2672,6 +2722,10 @@ function useDemoEngine(enabled, state, market, minute, system) {
     });
   }, [enabled, market, minute]); // eslint-disable-line react-hooks/exhaustive-deps
 }
+
+// A new price arrives every second or so. Only what shows a price is drawn again, not the whole app.
+const ApScreens = React.memo(ApApp);
+const ClientScreens = React.memo(ClientApp);
 
 function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, demo, start, parts, onSignOut }) {
   const now = useMinute();
@@ -2717,8 +2771,8 @@ function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, d
     <AppContext.Provider value={context}>
       <MarketContext.Provider value={market}>
         {demo}
-        {app === "ap" && <ApApp key={user.id} state={state} apId={user.id} />}
-        {app === "client" && (user?.id ? <ClientApp key={user.id} state={state} clientId={user.id} /> : <JoinScreen onJoined={user?.onJoined} />)}
+        {app === "ap" && <ApScreens key={user.id} state={state} apId={user.id} />}
+        {app === "client" && (user?.id ? <ClientScreens key={user.id} state={state} clientId={user.id} /> : <JoinScreen onJoined={user?.onJoined} />)}
         {app === "review" && <ReviewApp state={state} />}
         <div className="tp-toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className={t.type}><Icon name={t.type === "error" ? "alert" : t.type === "info" ? "bell" : "check"} />{t.text}</div>)}</div>
       </MarketContext.Provider>
@@ -2812,7 +2866,7 @@ export default function TradePulsar({ app = "ap", user = null, backend = null, f
   return (
     <div className="tp-root">
       <style>{CSS}</style>
-      {backend ? <LiveRoot key={`${app}:${user?.id}`} app={app} user={user} backend={backend} feed={feed} brokers={brokers} start={start} parts={parts} onSignOut={onSignOut} /> : <Safe key={round} onRetry={reset}><DemoRoot onReset={reset} onSignOut={onSignOut} /></Safe>}
+      {backend ? <Safe key={`${app}:${user?.id}`}><LiveRoot app={app} user={user} backend={backend} feed={feed} brokers={brokers} start={start} parts={parts} onSignOut={onSignOut} /></Safe> : <Safe key={round} onRetry={reset}><DemoRoot onReset={reset} onSignOut={onSignOut} /></Safe>}
     </div>
   );
 }
@@ -2985,6 +3039,7 @@ const CSS = `
 @media (max-width:920px){
   .tp-shell{grid-template-columns:minmax(0,1fr)} .tp-main{padding:14px 14px 84px}
   .tp-side-nav{position:fixed;inset:0 auto 0 0;width:270px;max-height:none;min-height:0;transform:translateX(-102%);visibility:hidden;transition:transform .22s,visibility .22s;z-index:55} .menu .tp-side-nav{transform:none;visibility:visible} .menu .tp-scrim{display:block;position:fixed;inset:0;background:rgba(14,23,38,.5);z-index:50}
+  .tp-shell[data-typing] .tp-main{padding-bottom:14px} .tp-shell[data-typing] .tp-bottom-nav{display:none!important}
   .tp-bottom-nav{position:fixed;inset:auto 0 0;z-index:45;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid var(--line)} .tp-bottom-nav button{position:relative;flex-direction:column;justify-content:center;gap:3px;min-height:50px;padding:0 2px;font-size:11px;color:var(--ink-3);text-align:center} .tp-bottom-nav svg{font-size:20px} .tp-bottom-nav .on{color:var(--blue-ink)} .tp-bottom-nav i{position:absolute;top:0;left:calc(50% + 5px)}
   .tp-demo>b,.tp-demo .opt{display:none} .tp-demo .tp-seg button{padding:0 14px}
   .tp-chat{grid-template-columns:minmax(0,1fr)} .tp-chat aside{border-right:0} .tp-chat.open aside,.tp-chat:not(.open) .tp-thread{display:none} .tp-chat:not(.single) .tp-thread .back{display:grid}

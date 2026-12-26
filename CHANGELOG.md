@@ -2,6 +2,29 @@
 
 ## 0.4.0 (in progress), one working app on the existing database, not deployed
 
+### Full check of the app, 26 December 2026
+Every screen and function was read and tried out: the APK's screens in small and large sizes, a real account from registration to a closed trade in the hosted version, and 5,860 wrong requests to the API.
+
+Fixed in the app:
+- **New trade: the strike stays the one on the screen.** It moved with the index while the AP was still writing, and replaced the typed entry, stop loss and targets.
+- **With the phone's keyboard open** the menu at the bottom no longer covers the message box and the price fields.
+- **A reply to a complaint** leaves the box empty, so a second tap does not send it twice. The same for a reviewer's note.
+- **Signing out and in again quickly** no longer ends the new session. Signing out without internet reaches the server at the next start.
+- **Nothing is saved twice** when the connection breaks: `apk/web/api.js` repeats only reading and signing in.
+- The back button closes the open instrument list instead of leaving the form. The app opens again by itself when Android ends the page to save memory. A phone with a very old browser part shows what to update instead of an empty page.
+- Data of another version of the app, saved the same day, no longer stops it with an error. Copying works on phones that refuse the modern way.
+- Ready for real prices: a silent connection is started again, an evening without prices is not called a fault, and a new price redraws only what shows a price.
+
+Fixed in the hosted version and the API:
+- **Admin console: the reason in "Suspend" and "Reject" can be typed.** Each letter moved the focus to the X, and the first space closed the dialog.
+- **The first visit no longer reloads the page** while somebody is filling in the registration.
+- **Every trade and every chat has its own line among the phone's notifications.** Before, a second trade replaced the first one.
+- **A message after reading is announced again.** Before, there was one notification an hour.
+- When an AP is suspended, the open apps of the team and the clients close at once.
+- Only people who may publish can change or discard drafts. Two targets with the same price, names made of spaces, and removing a channel with a live trade are refused.
+- Unusable input (a wrong date, a number that is too large, an invisible zero character) gets a clear answer instead of a server error.
+- API tests: 188.
+
 ### Stock logos
 - **Every stock and its contracts show the company's logo**, the same ones as on the Trade Pulsar website: trades, history, chat, prices, notifications, latest activity and the form for a new trade. They are part of the app, so they also show without internet. An index, or a stock the website has no logo for, keeps its letters.
 

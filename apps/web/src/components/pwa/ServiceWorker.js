@@ -11,7 +11,10 @@ export default function ServiceWorker() {
   useEffect(() => {
     if (!("serviceWorker" in navigator) || process.env.NODE_ENV !== "production") return;
     let reloading = false;
+    let controlled = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener("controllerchange", () => {
+      // On the first visit the worker takes over a page that is new already. A reload would throw away what is being typed.
+      if (!controlled) { controlled = true; return; }
       if (reloading) return;
       reloading = true;
       window.location.reload();
@@ -24,9 +27,8 @@ export default function ServiceWorker() {
           if (nw.state === "installed" && navigator.serviceWorker.controller) setWaiting(nw);
         });
       });
-      const t = setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
-      return () => clearInterval(t);
-    });
+      setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
+    }).catch(() => {}); // the app works without it
   }, []);
 
   if (!waiting) return null;

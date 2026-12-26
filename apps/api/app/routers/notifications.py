@@ -1,7 +1,6 @@
 """Notification centre, preferences, Web Push devices, announcements and support."""
 from __future__ import annotations
 
-from datetime import datetime
 from urllib.parse import urlsplit
 import uuid
 
@@ -17,7 +16,7 @@ from app.db import elevated
 from app.deps import (
     Principal, api_error, client_ip, current_principal, db_for, require_admin, require_broker, require_client, require_member,
 )
-from app.services.common import audit, enqueue, page_limit
+from app.services.common import Moment, Typed, audit, enqueue, page_limit
 from app.services.notify import mark_all_read
 
 router = APIRouter(prefix="/api", tags=["notifications"])
@@ -34,7 +33,7 @@ CATEGORY_GROUPS = {
 
 
 @router.get("/notifications")
-async def list_notifications(category: str | None = None, before: datetime | None = None, limit: int = 30,
+async def list_notifications(category: str | None = None, before: Moment | None = None, limit: int = 30,
                              p: Principal = Depends(current_principal), s: AsyncSession = any_db):
     q = select(m.Notification).where(m.Notification.user_id == p.user_id)
     if category in CATEGORY_GROUPS:
@@ -154,8 +153,8 @@ async def remove_device(body: DeviceDel, p: Principal = Depends(current_principa
 
 
 class AnnouncementIn(BaseModel):
-    title: str = Field(min_length=3, max_length=160)
-    body: str = Field(min_length=3, max_length=1500)  # the notification carries the whole text
+    title: Typed = Field(min_length=3, max_length=160)
+    body: Typed = Field(min_length=3, max_length=1500)  # the notification carries the whole text
     audience_kind: str = Field(pattern="^(ALL_CLIENTS|ALL_BROKERS|ALL_USERS|TENANTS|TEAMS)$")
     tenant_ids: list[uuid.UUID] = Field(default=[], max_length=500)
     confirm_recipient_count: int = Field(default=0, ge=0)
@@ -216,8 +215,8 @@ async def list_announcements(limit: int = 30, p: Principal = Depends(require_adm
 
 class TicketIn(BaseModel):
     kind: str = Field(default="support", pattern="^(support|complaint)$")
-    subject: str = Field(min_length=3, max_length=160)
-    body: str = Field(min_length=5, max_length=4000)
+    subject: Typed = Field(min_length=3, max_length=160)
+    body: Typed = Field(min_length=5, max_length=4000)
 
 
 @router.post("/support/tickets", status_code=201)
@@ -263,7 +262,7 @@ async def list_tickets(status: str | None = None, p: Principal = Depends(require
 
 
 class TicketReplyIn(BaseModel):
-    body: str = Field(min_length=1, max_length=4000)
+    body: Typed = Field(min_length=1, max_length=4000)
     resolve: bool = False
 
 

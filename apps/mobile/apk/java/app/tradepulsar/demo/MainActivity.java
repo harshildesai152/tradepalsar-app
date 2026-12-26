@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -33,11 +34,19 @@ public class MainActivity extends Activity {
     private WebView web;
     private ValueCallback<Uri[]> picked;
     private long backAt = -10000;
+    private boolean visible;
+    private boolean gone;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         host = getString(R.string.api_host);
+        open();
+    }
+
+    private void open() {
+        WebView old = web;
+        gone = false;
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -47,6 +56,7 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new Pages());
         web.setWebChromeClient(new Files());
         setContentView(web);
+        if (old != null) old.destroy();
         web.loadUrl("https://" + host + PAGES + "index.html");
     }
 
@@ -68,6 +78,17 @@ public class MainActivity extends Activity {
                 }
             }
             return new WebResourceResponse("text/plain", "utf-8", 404, "Not found", null, new ByteArrayInputStream(new byte[0]));
+        }
+
+        /**
+         * Android ends the page's own process when memory is short, or after a crash in it. Without an answer here the
+         * whole app would close. Android 8 and later call this; it is not in the android.jar of the build, see stubs/.
+         */
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view != web) return true;
+            gone = true;
+            if (visible) open(); // otherwise when the person comes back
+            return true;
         }
 
         @Override
@@ -135,6 +156,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        visible = false;
         web.onPause();
         CookieManager.getInstance().flush(); // the session, so the person stays signed in
     }
@@ -142,6 +164,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        visible = true;
+        if (gone) open();
         web.onResume();
     }
 

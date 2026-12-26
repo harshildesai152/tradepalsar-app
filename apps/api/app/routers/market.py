@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models as m
 from app.deps import Principal, api_error, client_ip, current_principal, db_for, require_admin
 from app.services import reference
-from app.services.common import audit
+from app.services.common import Typed, audit
 from app.services.realtime import manager
 
 router = APIRouter(tags=["market"])
@@ -68,7 +68,7 @@ async def refresh(request: Request, later: BackgroundTasks, p: Principal = Depen
 
 
 class DayIn(BaseModel):
-    name: str = Field(min_length=3, max_length=120)
+    name: Typed = Field(min_length=3, max_length=120)
     is_open: bool = False
 
 

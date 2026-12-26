@@ -13,9 +13,9 @@ from app import models as m
 from app.config import get_settings
 from app.deps import Principal, api_error, client_ip, db_for, require_admin
 from app.services import accounts, email as mail, permissions as perm, reference, storage
-from app.services.common import audit, enqueue, page_limit
+from app.services.common import Moment, Typed, audit, enqueue, page_limit
 from app.services.permissions import TRADE_CATEGORIES, rights_for
-from app.services.realtime import manager
+from app.services.realtime import manager, spread
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 admin_db = db_for(require_admin)
@@ -143,12 +143,15 @@ async def update_tenant(tenant_id: uuid.UUID, body: TenantUpdateIn, request: Req
                       f"tenant:{t.id}:{m.utcnow().timestamp()}", t.id)
     await audit(s, "admin.tenant_update", actor=p.user, tenant_id=t.id, target_type="tenant", target_id=t.id,
                 data={**changes, "reason": body.reason}, ip=client_ip(request))
+    everyone = list((await s.execute(select(m.TenantMember.user_id).where(m.TenantMember.tenant_id == t.id))).scalars())
     await s.commit()
+    if "status" in changes:  # open apps ask again at once whether they may still read
+        await manager.publish_to_users(everyone, "access.changed", {"spread": spread(len(everyone))})
     return {"ok": True}
 
 
 class PlanIn(BaseModel):
-    plan: str = Field(min_length=2, max_length=32)
+    plan: Typed = Field(min_length=2, max_length=32)
     max_clients: int = Field(ge=1, le=100000)
     subscription_status: str = Field(pattern="^(trial|active|past_due|cancelled)$")
     renews_on: date | None = None
@@ -255,7 +258,7 @@ async def reset_mfa(user_id: uuid.UUID, request: Request, p: Principal = Depends
 
 
 @router.get("/audit-logs")
-async def audit_logs(action: str | None = None, tenant_id: uuid.UUID | None = None, before: str | None = None, limit: int = 100,
+async def audit_logs(action: str | None = None, tenant_id: uuid.UUID | None = None, before: Moment | None = None, limit: int = 100,
                      p: Principal = Depends(require_admin), s: AsyncSession = admin_db):
     stmt = select(m.AuditLog)
     if action:
@@ -263,8 +266,7 @@ async def audit_logs(action: str | None = None, tenant_id: uuid.UUID | None = No
     if tenant_id:
         stmt = stmt.where(m.AuditLog.tenant_id == tenant_id)
     if before:
-        from datetime import datetime
-        stmt = stmt.where(m.AuditLog.created_at < datetime.fromisoformat(before))
+        stmt = stmt.where(m.AuditLog.created_at < before)
     rows = (await s.execute(stmt.order_by(m.AuditLog.created_at.desc()).limit(page_limit(limit, 100, 500)))).scalars().all()
     return [{"id": str(a.id), "action": a.action, "actor_email": a.actor_email, "tenant_id": str(a.tenant_id) if a.tenant_id else None,
              "target_type": a.target_type, "target_id": a.target_id, "data": a.data, "ip": a.ip, "created_at": a.created_at}

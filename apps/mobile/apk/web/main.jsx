@@ -43,5 +43,6 @@ const press = (selector) => {
 };
 window.tpBack = () => press('.tp-modal > header button[aria-label="Close"]')
   || press(".tp-shell.menu .tp-scrim")
+  || press('.tp-picker .cur[aria-expanded="true"]')
   || [...document.querySelectorAll('button.back[aria-label="Back to list"]')].some((b) => b.offsetParent && (b.click(), true))
   || press('.tp-bottom-nav button:first-child:not([aria-current="page"])');

@@ -2,20 +2,27 @@
 from __future__ import annotations
 
 from collections import deque
+from datetime import datetime, timezone
 import gzip
 import json
 import secrets
 import threading
 import time
-from typing import Any
+from typing import Annotated, Any
 import uuid
 
 from fastapi import Request, Response
+from pydantic import AfterValidator, StringConstraints
 from sqlalchemy import cast, func, literal, select
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
+
+# A time that an app sends. Without a zone it counts as UTC: compared with the database's times it would be an error.
+Moment = Annotated[datetime, AfterValidator(lambda t: t if t.tzinfo else t.replace(tzinfo=timezone.utc))]
+# A name or a text that somebody typed. Spaces around it do not count, so spaces alone are no name.
+Typed = Annotated[str, StringConstraints(strip_whitespace=True)]
 
 
 def plain_json(request: Request, data: Any) -> Response:

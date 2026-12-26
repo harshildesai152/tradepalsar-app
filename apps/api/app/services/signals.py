@@ -46,6 +46,8 @@ def validate_levels(direction: str, entry_low: Decimal, entry_high: Decimal, sto
     tgts = [Decimal(str(t)) for t in targets]
     if any(t <= 0 for t in tgts):
         raise api_error(422, "INVALID_TARGETS", "Targets must be greater than zero.")
+    if len(set(tgts)) < len(tgts):
+        raise api_error(422, "INVALID_TARGETS", "Two targets have the same price.")
     if direction == "BUY":
         if stop_loss >= entry_low:
             raise api_error(422, "INVALID_STOP_LOSS", "For a BUY trade the stop loss must be below the entry.")
@@ -151,6 +153,11 @@ def snapshot(sig: m.Signal) -> dict:
     }
 
 
+def must_be_publisher(p: Principal) -> None:
+    if not p.can_publish:
+        raise api_error(403, "NOT_A_PUBLISHER", "You are not allowed to publish trades. Ask the workspace owner.")
+
+
 async def ensure_can_publish(s: AsyncSession, p: Principal, tenant_id: uuid.UUID) -> m.Tenant:
     tenant = await s.get(m.Tenant, tenant_id)
     if tenant is None:
@@ -163,8 +170,7 @@ async def ensure_can_publish(s: AsyncSession, p: Principal, tenant_id: uuid.UUID
             "PUBLISHING_DISABLED",
             "Publishing is not turned on for your workspace yet. Trade Pulsar turns it on after your verification.",
         )
-    if not p.can_publish:
-        raise api_error(403, "NOT_A_PUBLISHER", "You are not allowed to publish trades. Ask the workspace owner.")
+    must_be_publisher(p)
     return tenant
 
 
@@ -186,7 +192,7 @@ async def resolve_recipients(
         pass
     elif kind == "GROUPS":
         if not audience.group_ids:
-            raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one group.")
+            raise api_error(422, "EMPTY_AUDIENCE", "Choose at least one channel.")
         groups = set(
             (
                 await s.execute(
@@ -199,7 +205,7 @@ async def resolve_recipients(
             ).scalars()
         )
         if groups != set(audience.group_ids):
-            raise api_error(422, "INVALID_AUDIENCE", "One or more selected groups are not in your workspace.")
+            raise api_error(422, "INVALID_AUDIENCE", "One or more selected channels are not in your workspace.")
         q = q.where(
             TM.user_id.in_(
                 select(m.GroupMember.user_id).where(

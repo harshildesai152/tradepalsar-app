@@ -12,7 +12,7 @@ import { useAuth } from "@/lib/auth";
 import { deviceName } from "@/lib/format";
 import { canInstall, install, onInstallChange } from "@/lib/install";
 import { currentSubscription, disablePush, enablePush, pushSupport } from "@/lib/push";
-import { Avatar, Badge, Card, ConfirmButton, Field, Icon, Modal, fmtDay, fmtWhen, useApp } from "./TradePulsar";
+import { Avatar, Badge, Card, ConfirmButton, Field, Icon, Modal, copyText, fmtDay, fmtWhen, useApp } from "./TradePulsar";
 
 /** Runs a request. The server's words are shown when it is refused. Gives the answer, or null. */
 function useAsk() {
@@ -38,7 +38,7 @@ function useList(path) {
 
 const useCopy = () => {
   const { toast } = useApp();
-  return async (text) => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Could not copy. Select the text and copy it.", "error"); } };
+  return async (text) => { try { await copyText(text); toast("Copied"); } catch { toast("Could not copy. Select the text and copy it.", "error"); } };
 };
 
 /* ---- sign-in and security ---- */
@@ -91,7 +91,7 @@ function CodesModal({ onClose }) {
       <Modal title="Your new recovery codes" onClose={onClose} footer={<button className="tp-btn primary" onClick={onClose}>I saved them</button>}>
         <p className="tp-note">Each code signs you in once if you lose your phone. They are shown only now. Older codes no longer work.</p>
         <ul className="tp-codes">{codes.map((c) => <li key={c}>{c}</li>)}</ul>
-        <div className="tp-foot start"><button className="tp-btn" onClick={() => copy(codesText(codes))}><Icon name="copy" /> Copy</button><button className="tp-btn" onClick={() => saveText("trade-pulsar-recovery-codes.txt", codesText(codes))}><Icon name="down" /> Download</button></div>
+        <div className="tp-foot start"><button className="tp-btn" onClick={() => copy(codesText(codes))}><Icon name="copy" /> Copy</button><button className="tp-btn" onClick={() => saveText("trade-pulsar-recovery-codes.txt", codesText(codes))}><Icon name="download" /> Download</button></div>
       </Modal>
     );
   }
@@ -308,7 +308,7 @@ function Push() {
   return (
     <>
       {note ? <p className="tp-note">{note}</p> : <div className="tp-foot start">{state.on && <Badge cls="win" icon="check">Push is on for this device</Badge>}<button className={`tp-btn ${state.on ? "" : "primary"}`} onClick={flip}><Icon name="bell" /> {state.on ? "Turn off here" : "Turn on push on this device"}</button></div>}
-      {installable && <div className="tp-foot start"><button className="tp-btn" onClick={() => install()}><Icon name="down" /> Install as an app</button></div>}
+      {installable && <div className="tp-foot start"><button className="tp-btn" onClick={() => install()}><Icon name="download" /> Install as an app</button></div>}
     </>
   );
 }

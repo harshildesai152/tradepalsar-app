@@ -148,7 +148,7 @@ def _send_webpush(device: m.PushDevice, payload: dict) -> None:
 
     if not hasattr(_mine, "session"):
         _mine.session = requests.Session()
-    trade = payload["tag"].startswith("signal")
+    trade = payload["kind"].startswith("signal")
     webpush(
         subscription_info={"endpoint": device.endpoint, "keys": {"p256dh": device.p256dh, "auth": device.auth}},
         data=json.dumps(payload),
@@ -194,7 +194,9 @@ async def process_push_deliveries(s: AsyncSession, sender=None, batch: int = 200
             "title": notif.title if details else _safe_title(notif),
             "body": notif.body if details else _safe_body(notif),
             "url": notif.link or "/",
-            "tag": notif.category,
+            "kind": notif.category,
+            # On the phone, news about a trade or a chat replaces the older line about the same one, never another trade's.
+            "tag": notif.link if notif.link and notif.category.startswith(("signal", "message")) else str(notif.id),
             "id": str(notif.id),
         }
         try:

@@ -1,7 +1,7 @@
 """Trade publishing by an AP's team, and the client's feed. Platform admins neither publish trades nor change them."""
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 import uuid
 
@@ -16,7 +16,7 @@ from app.db import elevated
 from app.deps import Principal, api_error, client_ip, db_for, require_broker, require_client
 from app.services import signals as svc
 from app.services.chat import get_or_create_signal_conversation
-from app.services.common import audit, new_signal_ref, page_limit
+from app.services.common import Moment, Typed, audit, new_signal_ref, page_limit
 
 router = APIRouter(prefix="/api", tags=["signals"])
 
@@ -39,7 +39,7 @@ class SignalDraftIn(BaseModel):
     stop_loss: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
     targets: list[Decimal] = Field(min_length=1, max_length=5)
     validity: str
-    valid_until: datetime | None = None
+    valid_until: Moment | None = None
     analysis: str | None = Field(default=None, max_length=4000)
     risk_disclosure: str | None = Field(default=None, max_length=4000)
 
@@ -84,13 +84,13 @@ class ModifyIn(BaseModel):
     entry_high: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=2)
     stop_loss: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=2)
     targets: list[Decimal] | None = Field(default=None, min_length=1, max_length=5)
-    valid_until: datetime | None = None
+    valid_until: Moment | None = None
     analysis: str | None = Field(default=None, max_length=4000)
-    reason: str = Field(min_length=3, max_length=500)
+    reason: Typed = Field(min_length=3, max_length=500)
 
 
 class CancelIn(BaseModel):
-    reason: str = Field(min_length=3, max_length=500)
+    reason: Typed = Field(min_length=3, max_length=500)
 
 
 class OutcomeIn(BaseModel):
@@ -170,6 +170,7 @@ async def _get_own(s: AsyncSession, p: Principal, signal_id: uuid.UUID) -> m.Sig
 @router.put("/signals/{signal_id}")
 async def update_draft(signal_id: uuid.UUID, body: SignalDraftIn, p: Principal = Depends(require_broker),
                        s: AsyncSession = broker_db):
+    svc.must_be_publisher(p)
     sig = await _get_own(s, p, signal_id)
     if sig.status != "DRAFT":
         raise api_error(409, "NOT_DRAFT", "This trade is already published. Change its levels instead.")
@@ -188,6 +189,7 @@ async def update_draft(signal_id: uuid.UUID, body: SignalDraftIn, p: Principal =
 
 @router.delete("/signals/{signal_id}")
 async def delete_draft(signal_id: uuid.UUID, p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
+    svc.must_be_publisher(p)
     sig = await _get_own(s, p, signal_id)
     if sig.status != "DRAFT":
         raise api_error(409, "NOT_DRAFT", "A published trade can't be deleted. Cancel or close it instead.")
@@ -258,7 +260,7 @@ async def outcome(signal_id: uuid.UUID, body: OutcomeIn, request: Request, p: Pr
 
 
 @router.get("/signals")
-async def list_published(status: str = "all", q: str | None = None, before: datetime | None = None, limit: int = 30,
+async def list_published(status: str = "all", q: str | None = None, before: Moment | None = None, limit: int = 30,
                          p: Principal = Depends(require_broker), s: AsyncSession = broker_db):
     tid = p.tenant_id
     stmt = select(m.Signal).where(m.Signal.tenant_id == tid)
@@ -345,7 +347,7 @@ async def recipients_report(signal_id: uuid.UUID, filter: str = "all", limit: in
 
 
 @router.get("/feed/signals")
-async def feed(scope: str = "live", before: datetime | None = None, limit: int = 20,
+async def feed(scope: str = "live", before: Moment | None = None, limit: int = 20,
                p: Principal = Depends(require_client), s: AsyncSession = client_db):
     SR = m.SignalRecipient
     stmt = select(m.Signal, SR).join(SR, SR.signal_id == m.Signal.id).where(SR.user_id == p.user_id)

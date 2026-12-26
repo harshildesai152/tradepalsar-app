@@ -277,7 +277,7 @@ export function createDesk(app, myId, onDenied) {
         listen("desk.refresh", (d) => want(d.parts)),
         listen("notification.new", () => want(all)),
         listen("announcement.new", (d) => soon(["notices"], null, d)),
-        listen("access.changed", () => want(["aps"])), // the answer shows at once whether this device may still read
+        listen("access.changed", (d) => soon(["aps"], null, d)), // the answer shows at once whether this device may still read
       ];
       const poll = setInterval(() => { if (!isConnected() && !document.hidden) want(all); }, POLL_MS);
       return () => { stopped = true; clearTimeout(timer); clearInterval(poll); undo.forEach((fn) => fn()); };

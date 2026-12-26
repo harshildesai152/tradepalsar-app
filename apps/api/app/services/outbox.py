@@ -116,6 +116,15 @@ async def handle_signal_changed(s, event_type: str, payload: dict) -> None:
     await _show_trade(s, sig, recips, payload.get("cards"), spec, told, "signal.updated", {**_signal_dto(sig, pub), "change": event_type, "label": label})
 
 
+async def _not_told_yet(s, conv_id: uuid.UUID, key: str, at: datetime, people: list[uuid.UUID]) -> list[uuid.UUID]:
+    """Whoever has not looked since the last notification about this chat needs no second one, for an hour."""
+    N, CM = m.Notification, m.ConversationMember
+    told = set((await s.execute(select(N.user_id).join(CM, (CM.user_id == N.user_id) & (CM.conversation_id == conv_id)).where(
+        N.user_id.in_(people), N.created_at > at - timedelta(hours=1), N.dedupe_key.startswith(key, autoescape=True),
+        CM.last_read_at.is_(None) | (CM.last_read_at < N.created_at)))).scalars()) if people else set()
+    return [u for u in people if u not in told]
+
+
 async def handle_message_created(s, payload: dict) -> None:
     msg = await s.get(m.Message, uuid.UUID(payload["message_id"]))
     if msg is None:
@@ -127,6 +136,7 @@ async def handle_message_created(s, payload: dict) -> None:
     data = {"conversation_id": str(conv.id), "message_id": str(msg.id)}
     online = [u for u in members if manager.is_online(u)]
     offline = [u for u in members if u not in online]
+    unread_key = f"conv:{conv.id}:"
     important = msg.kind == "announcement"  # everyone is notified, online or not
     # Offline members get an in-app notification + push; online ones get the live event.
     event_type = "CHANNEL_ANNOUNCEMENT" if important else "GROUP_MESSAGE" if conv.kind == "group" else "NEW_MESSAGE"
@@ -135,12 +145,12 @@ async def handle_message_created(s, payload: dict) -> None:
     for_team = sender.full_name if sender else "Someone"
     for_clients = (await s.get(m.Tenant, conv.tenant_id)).name if msg.sender_id in team else "A member"
     where = f" in {conv.title}" if conv.kind != "direct" and conv.title else ""
-    tell = members if important else offline
+    tell = members if important else await _not_told_yet(s, conv.id, unread_key, msg.created_at, offline)
     told = []
     for people, who in (([u for u in tell if u in team], for_team), ([u for u in tell if u not in team], for_clients)):
         spec = notify.NotificationSpec(
             category="announcement" if important else "message", event_type=event_type, title=f"{who}{where}"[:160], body=(msg.body or "Sent an attachment")[:140],
-            link=link_to(conv), dedupe_key=f"message:{msg.id}" if important else f"conv:{conv.id}:unread:{msg.created_at.strftime('%Y%m%d%H')}",
+            link=link_to(conv), dedupe_key=f"message:{msg.id}" if important else f"{unread_key}{msg.id}", at=msg.created_at,
             push_title="New announcement" if important else "New message", push_body="Open Trade Pulsar to read it.", tenant_id=conv.tenant_id,
         )
         told.append((spec, await notify.create_notifications(s, people, spec)))

@@ -21,7 +21,7 @@ from app.routers import auth as auth_api
 from app.routers.chat import ALLOWED_TYPES
 from app.security import decrypt_bytes, encrypt, encrypt_bytes, make_password_hash, password_problems
 from app.services import accounts, permissions as perm
-from app.services.common import RateLimiter, audit, enqueue
+from app.services.common import RateLimiter, Typed, audit, enqueue
 from app.services.storage import make_room
 
 router = APIRouter(prefix="/api", tags=["verification"])
@@ -65,9 +65,9 @@ async def new_join_code(s: AsyncSession, t: m.Tenant) -> None:
 
 
 class RegistrationIn(BaseModel):
-    name: str = Field(min_length=2, max_length=120)
-    broker: str = Field(min_length=2, max_length=160)
-    reg_no: str = Field(min_length=2, max_length=64)
+    name: Typed = Field(min_length=2, max_length=120)
+    broker: Typed = Field(min_length=2, max_length=160)
+    reg_no: Typed = Field(min_length=2, max_length=64)
     kinds: list[str] = Field(min_length=1, max_length=4)
     segments: list[str] = Field(max_length=4)
 
@@ -240,7 +240,7 @@ async def join_info(code: str, request: Request):
 class JoinIn(BaseModel):
     code: str = Field(min_length=4, max_length=20)
     email: EmailStr
-    full_name: str = Field(min_length=2, max_length=120)
+    full_name: Typed = Field(min_length=2, max_length=120)
     phone: str | None = Field(default=None, max_length=32)
     password: str = Field(min_length=10, max_length=128)
     accept_terms: bool

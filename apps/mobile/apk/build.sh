@@ -16,8 +16,10 @@ fonts=node_modules/@fontsource-variable/manrope/files
 cp -r web/index.html web/app.css ../../web/public/logos "$w/assets"; cp "$fonts/manrope-latin-wght-normal.woff2" "$w/assets/latin.woff2"; cp "$fonts/manrope-latin-ext-wght-normal.woff2" "$w/assets/latin-ext.woff2"
 # one React for the screens and for this page, even when apps/web has its own copy
 node_modules/.bin/esbuild web/main.jsx --alias:react=./node_modules/react --alias:react-dom=./node_modules/react-dom --bundle --minify --charset=utf8 --jsx=automatic --target=chrome87 --define:process.env.NODE_ENV='"production"' --define:process.env.NEXT_PUBLIC_LOGOS='"logos"' --outfile="$w/assets/app.js" --log-level=warning
-mkdir "$w/gen"; aapt package -m -J "$w/gen" -M AndroidManifest.xml -S "$w/res" -I $jar
-javac -nowarn -source 8 -target 8 -Xlint:-options -bootclasspath $jar -d "$w/classes" java/app/tradepulsar/demo/*.java "$w"/gen/app/tradepulsar/demo/R.java
+mkdir "$w/gen" "$w/stubs"; aapt package -m -J "$w/gen" -M AndroidManifest.xml -S "$w/res" -I $jar
+java8="-nowarn -source 8 -target 8 -Xlint:-options -bootclasspath $jar"
+javac $java8 -d "$w/stubs" stubs/android/webkit/*.java # classes that newer phones have and the android.jar here has not: not put into the app
+javac $java8 -classpath "$w/stubs" -d "$w/classes" java/app/tradepulsar/demo/*.java "$w"/gen/app/tradepulsar/demo/R.java
 dalvik-exchange --dex --min-sdk-version=24 --output="$w/classes.dex" "$w/classes"
 n=$(git rev-list --count HEAD) # grows with every commit, so a phone accepts the new one as an update
 aapt package -f --version-code "$n" --version-name "1.1.$n" -M AndroidManifest.xml -S "$w/res" -A "$w/assets" -I $jar -0 arsc -F "$w/a.apk"

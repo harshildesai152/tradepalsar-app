@@ -1,7 +1,7 @@
 """Trade Chat REST API. Live delivery happens over /ws; this API is the source of truth."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 import hashlib
 import re
 import uuid
@@ -16,7 +16,7 @@ from app.config import get_settings
 from app.db import RLSContext, elevated, session_for
 from app.deps import Principal, api_error, db_for, require_member
 from app.services.chat import broker_side_ids, get_or_create_direct, member_ids, require_membership
-from app.services.common import RateLimiter, enqueue, page_limit
+from app.services.common import Moment, RateLimiter, enqueue, page_limit
 from app.services.realtime import manager, spread
 from app.services.storage import make_room
 
@@ -157,7 +157,7 @@ async def conversation_detail(conv_id: uuid.UUID, p: Principal = Depends(require
 
 
 @router.get("/conversations/{conv_id}/messages")
-async def list_messages(conv_id: uuid.UUID, before: datetime | None = None, after: datetime | None = None, limit: int = 40,
+async def list_messages(conv_id: uuid.UUID, before: Moment | None = None, after: Moment | None = None, limit: int = 40,
                         p: Principal = Depends(require_member), s: AsyncSession = member_db):
     conv, _ = await require_membership(s, p, conv_id)
     lim = page_limit(limit, 40, 100)
@@ -237,7 +237,7 @@ async def send_message(conv_id: uuid.UUID, body: SendIn, p: Principal = Depends(
 
 
 class ReadIn(BaseModel):
-    up_to: datetime | None = None
+    up_to: Moment | None = None
 
 
 @router.post("/conversations/{conv_id}/read")

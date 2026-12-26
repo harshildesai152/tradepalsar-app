@@ -40,7 +40,7 @@ from app.security import (
 )
 from app.services import accounts, email as mail
 from app.services.chat import sync_group_members, sync_team
-from app.services.common import RateLimiter, audit, enqueue
+from app.services.common import RateLimiter, Typed, audit, enqueue
 from app.services.realtime import manager
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -470,11 +470,11 @@ async def keep_choice(body: UiIn, p: Principal = Depends(current_principal_any))
 
 
 class BrokerApplyIn(BaseModel):
-    full_name: str = Field(min_length=2, max_length=120)
+    full_name: Typed = Field(min_length=2, max_length=120)
     email: EmailStr
     phone: str | None = Field(default=None, max_length=32)
     password: str = Field(min_length=10, max_length=128)
-    business_name: str = Field(min_length=2, max_length=120)
+    business_name: Typed = Field(min_length=2, max_length=120)
     accept_terms: bool
 
 
@@ -531,7 +531,7 @@ def _risk_text() -> str:
 
 
 class AcceptInviteIn(BaseModel):
-    full_name: str = Field(min_length=2, max_length=120)
+    full_name: Typed = Field(min_length=2, max_length=120)
     password: str = Field(min_length=10, max_length=128)
     phone: str | None = Field(default=None, max_length=32)
     accept_terms: bool

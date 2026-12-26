@@ -24,7 +24,9 @@ Nothing in that backend was changed for it.
   await api.post("/api/...", { any: "data" });
   ```
 
-  The session, its renewal and the way back to the login page are handled there.
+  The session, its renewal and the way back to the login page are handled there. Reading is repeated when the server is
+  waking up. Anything that saves is sent once: if the answer gets lost, show the message of the error and let the person look.
+- Still to build when the first screen gets real data: chat files and documents open in a new tab, and the APK has no tabs.
 
 GitHub builds it on every push to `main` that changes it and puts it into **Releases > Trade Pulsar APK**.
 `apk/build.sh` does the work and also runs by hand. `demo-debug.jks` (password `android`) is a test key like Android's

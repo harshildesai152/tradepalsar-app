@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Users } from "lucide-react";
 import { SearchInput, useDo } from "@/components/admin/Forms";
 import AppShell from "@/components/shell/AppShell";
@@ -61,14 +61,17 @@ function Inner() {
   const [chosen, setChosen] = useState(null);
   useEffect(() => { setQ(new URLSearchParams(window.location.search).get("q") || ""); }, []);
 
+  const newest = useRef(0);
   const load = useCallback(async (offset = 0) => {
+    const mine = ++newest.current;
     setSt(offset ? { more: true } : { loading: true });
     try {
       const d = await get(`/api/admin/users${qs({ q: dq, role, limit: 100, offset })}`);
+      if (mine !== newest.current) return; // the search changed in the meantime
       setList((x) => ({ total: d.total, items: offset ? [...x.items, ...d.items] : d.items }));
       setSt({});
     } catch (error) {
-      setSt({ error });
+      if (mine === newest.current) setSt({ error });
     }
   }, [dq, role]);
   useEffect(() => { load(); }, [load]);
