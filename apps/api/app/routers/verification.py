@@ -279,7 +279,7 @@ async def join(body: JoinIn, request: Request, response: Response, later: Backgr
         owner = (await s.execute(select(m.TenantMember.user_id).where(m.TenantMember.tenant_id == t.id, m.TenantMember.role == "owner"))).scalars().first()
         if owner:
             await enqueue(s, "ACCOUNT_UPDATE", {"user_id": str(owner), "title": f"{user.full_name} wants to join",
-                                                "body": "Approve them in My Clients.", "link": "/open?page=clients",
+                                                "body": "Approve them in your client list.", "link": "/open?page=clients",
                                                 "event_type": "CLIENT_JOINED", "dedupe_key": f"join:{user.id}"}, f"join:{user.id}", t.id)
         out = await auth_api._issue_session(s, response, user, ["pwd"], request)
         await s.commit()

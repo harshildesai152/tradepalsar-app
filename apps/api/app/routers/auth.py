@@ -582,7 +582,7 @@ async def accept_invitation(token: str, body: AcceptInviteIn, request: Request, 
                     ip=client_ip(request))
         await enqueue(s, "ACCOUNT_UPDATE", {
             "user_id": str(inv.invited_by), "title": f"{user.full_name} accepted your invitation",
-            "body": "Approve them in My Clients." if inv.role == "client" else "They can sign in now.",
+            "body": "Approve them in your client list." if inv.role == "client" else "They can sign in now.",
             "link": "/open?page=clients", "event_type": "CLIENT_JOINED", "dedupe_key": f"invite:{inv.id}:accepted",
         }, f"invite:{inv.id}:accepted", tenant.id)
         out = await _issue_session(s, response, user, ["pwd"], request)

@@ -1663,6 +1663,10 @@ function useKeyboard(shell) {
   }, [shell]);
 }
 
+/** Is this page the place in the menu itself, or one of the pages behind its tabs? */
+const holds = (n, page) => n.id === page || !!n.tabs?.some((t) => t.id === page);
+
+/** `nav`: the places in the menu. One with `tabs` holds several pages and opens the first; one with `bell` opens from the bell only. */
 function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, footer }) {
   const [menu, setMenu] = useState(false);
   const { onSignOut } = useApp();
@@ -1675,11 +1679,14 @@ function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, foo
     const box = scrollParent(main.current);
     if (box) box.scrollTop = 0; else window.scrollTo?.(0, 0);
   }, [page]);
-  const current = nav.find((n) => n.id === page);
-  const quick = nav.filter((n) => n.quick);
+  const current = nav.find((n) => holds(n, page));
+  const places = nav.filter((n) => !n.bell);
+  const quick = places.filter((n) => n.quick);
+  const mark = (on) => ({ className: on ? "on" : "", "aria-current": on ? "page" : undefined });
+  const count = (n) => n.count > 0 && <i className={n.soft ? "soft" : ""}>{n.count > 99 ? "99+" : n.count}</i>;
   const link = (n, short) => (
-    <button key={n.id} className={n.id === page ? "on" : ""} aria-current={n.id === page ? "page" : undefined} onClick={() => go(n.id)}>
-      <Icon name={n.icon} /><span>{(short === true && n.short) || n.label}</span>{n.count > 0 && <i className={n.soft ? "soft" : ""}>{n.count > 99 ? "99+" : n.count}</i>}
+    <button key={n.id} {...mark(n === current)} onClick={() => go(n.id)}>
+      <Icon name={n.icon} /><span>{(short === true && n.short) || n.label}</span>{count(n)}
     </button>
   );
   return (
@@ -1687,7 +1694,7 @@ function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, foo
       <div className="tp-scrim" onClick={() => setMenu(false)} />
       <nav className="tp-side-nav" aria-label="Main">
         <div className="tp-brand"><span><Icon name="channels" /></span><div><b>Trade Pulsar</b><small>{brand}</small></div></div>
-        {nav.map((n) => link(n))}
+        {places.map((n) => link(n))}
         {footer}
         {onSignOut && <button onClick={onSignOut}><Icon name="back" /><span>Sign out</span></button>}
       </nav>
@@ -1696,6 +1703,7 @@ function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, foo
           <h1>{current?.label}</h1>
           <div><LinkPill /><FeedPill /><MarketPill now={now} /><button className="tp-bell" aria-label={`Notifications, ${bell} new`} onClick={() => go("alerts")}><Icon name="bell" />{bell > 0 && <i>{bell}</i>}</button></div>
         </header>
+        {current?.tabs && <nav className="tp-tabs" aria-label={current.label}>{current.tabs.map((t) => <button key={t.id} {...mark(t.id === page)} onClick={() => go(t.id)}>{t.label}{count(t)}</button>)}</nav>}
         {!m.live && m.status !== "connecting" && <p className="tp-banner"><Icon name="alert" /> {m.delayed ? "Prices are delayed, not live. Trades won't update from them." : m.status === "none" ? (manualNote || "Live prices are not connected yet.") : m.status === "stale" && marketPhase(now) === "closed" ? "The market is closed. These are the last known prices." : "Live prices have stopped. Showing the last known prices in grey until the connection is back."}</p>}
         <Safe key={page}>{children}</Safe>
       </main>
@@ -1875,7 +1883,7 @@ function PublishTrade({ view, draft, go }) {
     ...(f.targets[2] && !f.targets[1] ? ["Fill Target 2 before Target 3."] : []),
     ...(trade.lots > 0 ? [] : [f.segment === "EQ" ? "Enter the quantity." : "Enter at least 1 lot."]),
     ...(f.rationale.trim() || !needsReason(f.category) ? [] : ["Add a reason. SEBI asks research analysts to keep it on record."]),
-    ...(!channelIds.length ? ["Choose at least one channel."] : audience ? [] : ["The chosen channel has no clients yet. Add them in My Clients."]),
+    ...(!channelIds.length ? ["Choose at least one channel."] : audience ? [] : ["The chosen channel has no clients yet. Add them in your client list."]),
     ...(ap.segments.includes(segmentCode(c)) ? [] : [`${SEGMENT_NAMES[segmentCode(c)]} is not in your approved segments.`]),
   ];
   const gap = ltp > 0 && trade.entry > 0 ? Math.abs(trade.entry - ltp) / ltp : 0;
@@ -1956,7 +1964,7 @@ function PublishTrade({ view, draft, go }) {
         {allowed.length > 1 && <Field label="Published as"><Segmented label="Published as" value={f.category} options={allowed.map((x) => [x, CATEGORIES[x]])} onChange={(category) => set({ category })} /></Field>}
         <Field label="Reason" hint={needsReason(f.category) ? "clients see this" : "optional"}><textarea rows={2} maxLength={500} value={f.rationale} placeholder="Clients see this with the trade" onChange={(ev) => set({ rationale: ev.target.value })} /></Field>
         <div className="tp-field"><span>Channels</span>
-          {usable.length === 0 ? <p className="tp-note">You have no channel for {CATEGORIES[f.category].toLowerCase()}. Create one in My Channels.</p> : usable.map((ch) => (
+          {usable.length === 0 ? <p className="tp-note">You have no channel for {CATEGORIES[f.category].toLowerCase()}. Create one in Channels.</p> : usable.map((ch) => (
             <div key={ch.id} className="tp-pick split">
               <label><input type="checkbox" checked={channelIds.includes(ch.id)} onChange={(ev) => pick(ch.id, ev.target.checked)} /><span><b>{ch.name}</b><small>{plural(ch.memberIds.length, "client")}</small></span></label>
               <button type="button" className={ch.byDefault ? "on" : ""} aria-pressed={Boolean(ch.byDefault)} title="Select this channel on every new trade" onClick={() => setDefault(ch)}><Icon name="star" /> Default</button>
@@ -2137,7 +2145,7 @@ function ApChannels({ view, tradeMap, initial }) {
         )}
       </ChatLayout>
       {(modal === "new" || (modal === "edit" && ch)) && <ChannelForm view={view} channel={modal === "edit" ? ch : null} onClose={() => setModal(null)} />}
-      {modal === "members" && ch && <PickModal title={`Members of ${ch.name}`} chosen={ch.memberIds} empty="No connected clients yet. Share your invitation from My Clients." onClose={() => setModal(null)}
+      {modal === "members" && ch && <PickModal title={`Members of ${ch.name}`} chosen={ch.memberIds} empty="No connected clients yet. Share your invitation from your client list." onClose={() => setModal(null)}
         items={active.map((c) => ({ id: c.id, name: c.name, sub: `Joined ${fmtDay(c.joinedAt)}` }))} onSave={async (memberIds) => { if (await act({ type: "channel.members", id: ch.id, memberIds })) { toast("Members saved"); setModal(null); } }} />}
     </>
   );
@@ -2371,18 +2379,23 @@ function ApApp({ state, apId }) {
   const dmUnread = view.messages.filter((m) => m.clientId && m.from === m.clientId && !m.read.includes(ap.id)).length;
   const alerts = view.notices.filter((n) => !n.read).length;
   const channelUnread = view.messages.filter((m) => m.channelId && m.from !== ap.id && !m.read.includes(ap.id)).length;
+  const waiting = view.clients.filter((c) => c.status === "pending").length;
+  const complaints = view.grievances.filter((g) => g.status === "open").length;
   const verified = isVerified(ap, now);
   const nav = [
-    { id: "home", label: "Overview", icon: "home", quick: true }, { id: "publish", label: "Publish Trade", short: "Publish", icon: "publish", quick: true }, { id: "active", label: "Active Trades", short: "Active", icon: "active", count: live.length, soft: true, quick: true },
-    { id: "channels", label: "My Channels", icon: "channels", count: channelUnread }, { id: "inbox", label: "Client Messages", short: "Messages", icon: "inbox", count: dmUnread, quick: true }, { id: "clients", label: "My Clients", icon: "clients", count: view.clients.filter((c) => c.status === "pending").length },
-    { id: "history", label: "Trade History", icon: "history" }, { id: "market", label: "Market Watch", icon: "market" }, { id: "alerts", label: "Notifications", icon: "bell", count: alerts },
-    { id: "analytics", label: "Analytics", icon: "analytics" }, { id: "compliance", label: "Compliance", icon: "shield", count: view.grievances.filter((g) => g.status === "open").length }, { id: "settings", label: "Settings", icon: "settings" },
+    { id: "home", label: "Overview", icon: "home", quick: true },
+    { id: "publish", label: "Publish Trade", short: "Publish", icon: "publish", quick: true },
+    { id: "active", label: "Trades", icon: "active", count: live.length, soft: true, quick: true, tabs: [{ id: "active", label: "Active", count: live.length, soft: true }, { id: "history", label: "History" }, { id: "analytics", label: "Analytics" }] },
+    { id: "inbox", label: "Clients", icon: "clients", count: dmUnread + channelUnread + waiting, quick: true, tabs: [{ id: "inbox", label: "Messages", count: dmUnread }, { id: "channels", label: "Channels", count: channelUnread }, { id: "clients", label: "Client List", count: waiting }] },
+    { id: "market", label: "Market Watch", icon: "market" },
+    { id: "settings", label: "Settings", icon: "settings", count: complaints, tabs: [{ id: "settings", label: "Workspace" }, { id: "compliance", label: "Compliance", count: complaints }] },
+    { id: "alerts", label: "Notifications", bell: true },
   ];
   const names = (t) => t.channelIds.map((id) => view.channels.find((c) => c.id === id)?.name).filter(Boolean);
   const openNotice = (n) => { const to = apRoute(n, view.trades); go(to.page, to); };
-  const page = nav.some((n) => n.id === route.page) ? route.page : "home";
+  const page = nav.some((n) => holds(n, route.page)) ? route.page : "home";
   return (
-    <Shell brand="Authorised Person" manualNote="Live prices are not connected. Record entry, targets and stop loss yourself in Active Trades." nav={nav} page={page} setPage={go} bell={alerts} now={now}
+    <Shell brand="Authorised Person" manualNote="Live prices are not connected. Record entry, targets and stop loss yourself in Trades." nav={nav} page={page} setPage={go} bell={alerts} now={now}
       footer={<div className="tp-me"><Avatar text={ap.name} round /><div><b>{ap.name}</b><small className={verified ? "pos" : "neg"}>{user?.owner === false ? user.name : verified ? "Verified" : "Not verified"}</small></div></div>}>
       {page === "home" && (
         <>
@@ -2528,14 +2541,17 @@ function ClientApp({ state, clientId }) {
   const alerts = view.notices.filter((n) => !n.read).length;
   const ask = (t) => go("chat", { aboutId: t.id });
   const nav = [
-    { id: "home", label: "Dashboard", short: "Home", icon: "home", quick: true }, { id: "trades", label: "Live Trades", short: "Trades", icon: "active", count: live.length, soft: true, quick: true }, { id: "channels", label: "Channels", icon: "channels", count: chUnread, quick: true },
-    { id: "chat", label: "Personal Chat", short: "Chat", icon: "inbox", count: dmUnread, quick: true }, { id: "ap", label: "My AP", icon: "shield" }, { id: "market", label: "Market Watch", icon: "market" }, { id: "history", label: "Trade History", icon: "history" },
-    { id: "alerts", label: "Notifications", icon: "bell", count: alerts }, { id: "account", label: "Account", icon: "settings" },
+    { id: "home", label: "Dashboard", short: "Home", icon: "home", quick: true },
+    { id: "trades", label: "Trades", icon: "active", count: live.length, soft: true, quick: true, tabs: [{ id: "trades", label: "Live", count: live.length, soft: true }, { id: "history", label: "History" }] },
+    { id: "channels", label: "Chats", icon: "inbox", count: chUnread + dmUnread, quick: true, tabs: [{ id: "channels", label: "Channels", count: chUnread }, { id: "chat", label: "Personal Chat", count: dmUnread }] },
+    { id: "market", label: "Market Watch", short: "Market", icon: "market", quick: true },
+    { id: "account", label: "Account", icon: "settings", tabs: [{ id: "account", label: "My Account" }, { id: "ap", label: "My AP" }] },
+    { id: "alerts", label: "Notifications", bell: true },
   ];
   const updates = view.trades.flatMap((t) => t.history.filter((h) => h.type !== "DRAFT").map((h, i) => ({ ...h, t, key: `${t.id}${i}` }))).sort((a, b) => b.at - a.at).slice(0, 6);
   const announcements = view.messages.filter((m) => m.kind === "announcement").slice(-3).reverse();
   const askButton = (t) => <button className="tp-btn" onClick={() => ask(t)}><Icon name="reply" /> Ask</button>;
-  const page = nav.some((n) => n.id === route.page) ? route.page : "home";
+  const page = nav.some((n) => holds(n, route.page)) ? route.page : "home";
   const done = view.trades.filter(isDone).sort((a, b) => b.closedAt - a.closedAt);
   return (
     <Shell brand="Client" manualNote="Live prices are not connected yet. Your AP records entry, targets and stop loss." nav={nav} page={page} setPage={go} bell={alerts} now={now} footer={<div className="tp-me"><Avatar text={view.me.name} round /><div><b>{view.me.name}</b><small>With {view.ap.name}</small></div></div>}>
@@ -2903,8 +2919,8 @@ const CSS = `
 .tp-side-nav>button,.tp-bottom-nav button{display:flex;align-items:center;gap:11px;min-height:40px;padding:0 12px;border:0;border-radius:11px;background:none;font-weight:700;color:var(--ink-2);text-align:left}
 .tp-side-nav>button svg{font-size:18px;color:var(--ink-3)} .tp-side-nav>button span{flex:1} .tp-side-nav>button:hover{background:var(--paper)}
 .tp-side-nav>button.on{background:var(--ink);color:#fff} .tp-side-nav>button.on svg{color:#fff}
-.tp-side-nav i,.tp-bottom-nav i,.tp-bell i{min-width:19px;height:19px;padding:0 5px;border-radius:99px;display:grid;place-items:center;background:var(--red);color:#fff;font-style:normal;font-size:11px;font-weight:800}
-.tp-root .tp-side-nav i.soft,.tp-root .tp-bottom-nav i.soft{background:#E1E7F0;color:var(--ink-2)}
+.tp-side-nav i,.tp-bottom-nav i,.tp-bell i,.tp-tabs i{min-width:19px;height:19px;padding:0 5px;border-radius:99px;display:grid;place-items:center;background:var(--red);color:#fff;font-style:normal;font-size:11px;font-weight:800}
+.tp-root .tp-side-nav i.soft,.tp-root .tp-bottom-nav i.soft,.tp-root .tp-tabs i.soft{background:#E1E7F0;color:var(--ink-2)}
 .tp-brand{display:flex;align-items:center;gap:11px;padding:0 6px 16px} .tp-brand>span{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-size:20px;color:#fff;background:linear-gradient(140deg,#3B8CFF,var(--blue) 55%,#0549B3)}
 .tp-brand b{display:block;font-size:16px;font-weight:800;letter-spacing:-.02em}
 .tp-demo+.tp-shell .tp-side-nav{min-height:calc(100vh - 48px)}
@@ -2936,6 +2952,8 @@ const CSS = `
 .tp-field{display:flex;flex-direction:column;gap:6px;margin-top:12px;min-width:0} .tp-field>span:first-child{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;font-weight:700;color:var(--ink-2)}
 .tp-card>header+.tp-field,.tp-card>header+.tp-row>.tp-field{margin-top:0}
 .tp-row{display:grid;grid-template-columns:1fr 1fr;gap:10px} .tp-row.three{grid-template-columns:repeat(3,1fr)}
+.tp-tabs{display:flex;border-bottom:1px solid var(--line)} .tp-tabs button{display:flex;align-items:center;justify-content:center;gap:7px;min-height:44px;margin-bottom:-1px;padding:0 18px;border:0;border-bottom:3px solid transparent;background:none;font-size:14.5px;font-weight:700;color:var(--ink-3);white-space:nowrap}
+.tp-tabs .on{border-color:var(--blue);color:var(--ink)}
 .tp-seg{display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--paper)} .tp-seg button{flex:1;height:36px;padding:0 8px;border:0;border-radius:9px;background:none;font-size:13px;font-weight:700;color:var(--ink-3);white-space:nowrap}
 .tp-seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 3px rgba(14,23,38,.14)} .tp-root .tp-seg .on.buy{background:var(--green);color:#fff} .tp-root .tp-seg .on.sell{background:var(--red);color:#fff} .tp-root .tp-seg .on.pos{color:var(--green)} .tp-root .tp-seg .on.neg{color:var(--red)}
 .tp-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px} .tp-bar .tp-search{flex:0 1 240px}
@@ -3039,7 +3057,8 @@ const CSS = `
 @media (max-width:920px){
   .tp-shell{grid-template-columns:minmax(0,1fr)} .tp-main{padding:14px 14px 84px}
   .tp-side-nav{position:fixed;inset:0 auto 0 0;width:270px;max-height:none;min-height:0;transform:translateX(-102%);visibility:hidden;transition:transform .22s,visibility .22s;z-index:55} .menu .tp-side-nav{transform:none;visibility:visible} .menu .tp-scrim{display:block;position:fixed;inset:0;background:rgba(14,23,38,.5);z-index:50}
-  .tp-shell[data-typing] .tp-main{padding-bottom:14px} .tp-shell[data-typing] .tp-bottom-nav{display:none!important}
+  .tp-shell[data-typing] .tp-main{padding-bottom:14px} .tp-shell[data-typing] .tp-bottom-nav,.tp-shell[data-typing] .tp-tabs{display:none!important}
+  .tp-tabs{margin:-4px -14px 0;padding:0 6px} .tp-tabs button{flex:1;padding:0 6px}
   .tp-bottom-nav{position:fixed;inset:auto 0 0;z-index:45;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid var(--line)} .tp-bottom-nav button{position:relative;flex-direction:column;justify-content:center;gap:3px;min-height:50px;padding:0 2px;font-size:11px;color:var(--ink-3);text-align:center} .tp-bottom-nav svg{font-size:20px} .tp-bottom-nav .on{color:var(--blue-ink)} .tp-bottom-nav i{position:absolute;top:0;left:calc(50% + 5px)}
   .tp-demo>b,.tp-demo .opt{display:none} .tp-demo .tp-seg button{padding:0 14px}
   .tp-chat{grid-template-columns:minmax(0,1fr)} .tp-chat aside{border-right:0} .tp-chat.open aside,.tp-chat:not(.open) .tp-thread{display:none} .tp-chat:not(.single) .tp-thread .back{display:grid}

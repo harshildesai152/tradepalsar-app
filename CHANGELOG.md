@@ -2,6 +2,11 @@
 
 ## 0.4.0 (in progress), one working app on the existing database, not deployed
 
+### A shorter menu
+- **Related pages are tabs of one page.** AP: Trades (Active, History, Analytics), Clients (Messages, Channels, Client List) and Settings (Workspace, Compliance), so 12 entries became 6. Client: Trades (Live, History), Chats (Channels, Personal Chat) and Account (My Account, My AP), so 9 became 5.
+- Notifications open from the bell, which is on every page. Every old page is still there, and links and notifications lead to the right tab.
+- To add a page, add a line to `nav` in `ApApp` or `ClientApp`. An entry with `tabs` holds several pages.
+
 ### Full check of the app, 26 December 2026
 Every screen and function was read and tried out: the APK's screens in small and large sizes, a real account from registration to a closed trade in the hosted version, and 5,860 wrong requests to the API.
 

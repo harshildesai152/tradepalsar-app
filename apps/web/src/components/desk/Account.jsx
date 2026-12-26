@@ -205,7 +205,7 @@ function OpenInvitations({ list, load, onAgain }) {
 }
 const waiting = (list, role) => (list || []).filter((x) => x.role === role && ["pending", "expired"].includes(x.status));
 
-/** In My Clients, below the invitation code */
+/** In the client list, below the invitation code */
 function InviteByEmail({ channels }) {
   const { list, load } = useList("/api/broker/invitations");
   const [open, setOpen] = useState(null);
