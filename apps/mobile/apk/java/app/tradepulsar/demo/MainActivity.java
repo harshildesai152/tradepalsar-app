@@ -61,7 +61,8 @@ public class MainActivity extends Activity {
             if (ours && path.startsWith("/api/")) return null; // the backend answers
             if (ours && path.startsWith(PAGES)) {
                 try {
-                    return new WebResourceResponse(typeOf(path), path.endsWith(".woff2") ? null : "utf-8", getAssets().open(path.substring(PAGES.length())));
+                    String type = typeOf(path);
+                    return new WebResourceResponse(type, type.startsWith("text/") ? "utf-8" : null, getAssets().open(path.substring(PAGES.length())));
                 } catch (IOException missing) {
                     // answered below
                 }
@@ -79,6 +80,7 @@ public class MainActivity extends Activity {
         if (path.endsWith(".html")) return "text/html";
         if (path.endsWith(".js")) return "text/javascript";
         if (path.endsWith(".css")) return "text/css";
+        if (path.endsWith(".webp")) return "image/webp"; // the stock logos
         return path.endsWith(".woff2") ? "font/woff2" : "application/octet-stream";
     }
 

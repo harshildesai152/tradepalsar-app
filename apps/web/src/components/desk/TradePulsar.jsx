@@ -958,10 +958,24 @@ function useMinute() {
 const TONES = [["#E8F1FF", "#0754C4"], ["#E7F7EF", "#0B7F58"], ["#FFF1E6", "#B45309"], ["#F3EDFF", "#5B3FD1"], ["#FFEDEF", "#C2353A"], ["#E6F7FA", "#0E7490"], ["#EEF2F6", "#334155"]];
 const toneOf = (text) => TONES[[...text].reduce((a, c) => a + c.charCodeAt(0), 0) % TONES.length];
 const initials = (name) => name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
-export function Avatar({ text, icon, round }) {
+export function Avatar({ text, icon, round, size = "" }) {
   const [bg, fg] = toneOf(text);
-  return <span className={`tp-av ${round ? "round" : ""}`} style={{ background: bg, color: fg }} aria-hidden="true">{icon ? <Icon name={icon} /> : round ? initials(text) : text.slice(0, 2)}</span>;
+  return <span className={`tp-av ${round ? "round" : size}`} style={{ background: bg, color: fg }} aria-hidden="true">{icon ? <Icon name={icon} /> : round ? initials(text) : text.slice(0, 2)}</span>;
 }
+
+/**
+ * The company's logo next to a stock or one of its contracts: public/logos/<SYMBOL>.webp, made from the Trade Pulsar
+ * website's logos (scripts/make_logos.py). An index, or a stock without a file, shows `fallback`; by default its letters.
+ */
+const LOGOS = process.env.NEXT_PUBLIC_LOGOS || "/logos"; // the APK carries them in its own folder, see apps/mobile/apk/build.sh
+const noLogo = new Set(); // symbols without a file, so nobody asks for them twice
+function StockLogo({ symbol, size = "", fallback }) {
+  const [, setMissing] = useState("");
+  if (!symbol || noLogo.has(symbol) || underlying(symbol).kind === "index") return fallback !== undefined ? fallback : <Avatar text={symbol || "?"} size={size} />;
+  return <img className={`tp-av logo ${size}`} src={`${LOGOS}/${encodeURIComponent(symbol)}.webp`} alt="" loading="lazy" onError={() => { noLogo.add(symbol); setMissing(symbol); }} />;
+}
+/** The stock whose contract a line of text names, for lists that only carry the text */
+const stockIn = (text, trades) => trades.find((t) => ` ${text}`.includes(` ${contractLabel(t)}`))?.symbol;
 
 export const Badge = ({ cls = "muted", icon, children }) => <span className={`tp-badge ${cls}`}>{icon && <Icon name={icon} />}{children}</span>;
 /** Label and colour of a trade. A stop loss moved past the entry price ends the trade in profit, so it is not shown as a loss. */
@@ -1065,7 +1079,7 @@ const scrollParent = (el) => {
   return null;
 };
 
-export function Modal({ title, onClose, children, footer }) {
+export function Modal({ title, symbol, onClose, children, footer }) {
   const box = useRef(null);
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; });
@@ -1096,7 +1110,7 @@ export function Modal({ title, onClose, children, footer }) {
   return (
     <div className="tp-modal-bg" onMouseDown={(ev) => ev.target === ev.currentTarget && onClose()}>
       <div className="tp-modal" ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}>
-        <header><h2>{title}</h2><button onClick={onClose} aria-label="Close"><Icon name="x" /></button></header>
+        <header>{symbol && <StockLogo symbol={symbol} />}<h2>{title}</h2><button onClick={onClose} aria-label="Close"><Icon name="x" /></button></header>
         {children}
         {footer && <footer>{footer}</footer>}
       </div>
@@ -1217,7 +1231,7 @@ const TradeCard = React.memo(function TradeCard({ t, channelNames, forAp, childr
   return (
     <article id={`trade-${t.id}`} className={`tp-trade ${statusOf(t).cls}`}>
       <header>
-        <Avatar text={t.symbol} />
+        <StockLogo symbol={t.symbol} />
         <div className="ttl">
           <div><h3>{contractLabel(t)}</h3><span className={`tp-side ${t.side.toLowerCase()}`}>{t.side}</span></div>
           <div><small>{t.holding}, {t.segment === "EQ" ? `${num(t.lots, 0)} shares` : `${plural(t.lots, "lot")} (${num(unitsOf(t), 0)} qty)`}</small><span className="bd">{t.pilot && <Badge cls="pending">Pilot</Badge>}<StatusBadge t={t} /></span></div>
@@ -1256,7 +1270,7 @@ function TradeRow({ t, onOpen }) {
   const { qty, short } = pnlBase(t);
   return (
     <li><button onClick={onOpen}>
-      <Avatar text={t.symbol} />
+      <StockLogo symbol={t.symbol} />
       <span className="tx"><b>{contractLabel(t)}</b><small>Entry {num(t.entry)}, SL {num(t.sl)}{next > 0 && `, T${t.hits + 1} ${num(next)}`}</small></span>
       <span className="st"><span className={`tp-side ${t.side.toLowerCase()}`}>{t.side}</span><StatusBadge t={t} /></span>
       {!manual && <span className="rt"><b className={live ? "" : "off"}>{q ? num(q.ltp) : "—"}</b><small className={p == null ? "" : p >= 0 ? "pos" : "neg"}>{p == null ? t.activatedAt && "P&L not available" : `${rupees(p * qty)}${short}`}</small></span>}
@@ -1276,7 +1290,7 @@ const TradeRows = ({ trades, onOpen, empty, onShowLog }) => (
 const headline = (text) => text.split(". ")[0];
 const LogCard = ({ title, items, onHide }) => (
   <Card title={title} action={<button className="tp-btn quiet" onClick={onHide}>Hide</button>}>
-    {items.length === 0 ? <Empty title="Nothing yet" /> : <ol className="tp-timeline">{items.map((x) => <li key={x.key}><time>{fmtWhen(x.at)}</time><div><b>{x.title}</b>{x.text && <small>{x.text}</small>}</div></li>)}</ol>}
+    {items.length === 0 ? <Empty title="Nothing yet" /> : <ol className="tp-timeline">{items.map((x) => <li key={x.key}><time>{fmtWhen(x.at)}</time><div className="tp-co">{x.symbol && <StockLogo symbol={x.symbol} size="sm" />}<div><b>{x.title}</b>{x.text && <small>{x.text}</small>}</div></div></li>)}</ol>}
   </Card>
 );
 
@@ -1350,7 +1364,7 @@ function ChatFile({ file }) {
 function TradeMini({ t, onAsk }) {
   return (
     <div className={`tp-mini ${statusOf(t).cls}`}>
-      <div className="hd"><span className={`tp-side ${t.side.toLowerCase()}`}>{t.side}</span><b>{contractLabel(t)}</b><StatusBadge t={t} /></div>
+      <div className="hd"><StockLogo symbol={t.symbol} size="sm" /><span className={`tp-side ${t.side.toLowerCase()}`}>{t.side}</span><b>{contractLabel(t)}</b><StatusBadge t={t} /></div>
       <Levels t={t} />
       <LiveRow t={t} />
       {t.rationale && <p>{t.rationale}</p>}
@@ -1442,14 +1456,14 @@ function Thread({ older, title, sub, headerActions, messages, meId, nameOf, trad
         {shown.map((m) => {
           const own = m.from === meId;
           const t = m.tradeId && trades.get(m.tradeId);
-          if (m.kind === "update") return <div key={m.id} className="tp-update"><Icon name="active" /><span>{t && !m.text.startsWith(contractLabel(t)) && <b>{contractLabel(t)}: </b>}{m.text}</span><time>{fmtTime(m.at)}</time></div>;
+          if (m.kind === "update") return <div key={m.id} className="tp-update"><StockLogo symbol={t?.symbol} size="xs" fallback={<Icon name="active" />} /><span>{t && !m.text.startsWith(contractLabel(t)) && <b>{contractLabel(t)}: </b>}{m.text}</span><time>{fmtTime(m.at)}</time></div>;
           const quoted = m.replyTo && byId(m.replyTo);
           return (
             <div key={m.id} className={`tp-msg ${own ? "me" : ""} ${m.kind}`}>
               {m.kind === "trade" && t ? <TradeMini t={t} onAsk={onAsk} /> : (
                 <div className="bub">
                   {m.kind === "announcement" && <span className="ann"><Icon name="megaphone" /> Announcement</span>}
-                  {(quoted || (t && m.kind === "text")) && <span className="quo">{quoted ? previewOf(quoted) : `About ${contractLabel(t)}`}</span>}
+                  {(quoted || (t && m.kind === "text")) && <span className="quo">{quoted ? previewOf(quoted) : <><StockLogo symbol={t.symbol} size="xs" fallback={null} />About {contractLabel(t)}</>}</span>}
                   {m.image && <img src={m.image} alt="Shared in chat" />}
                   {m.file && <ChatFile file={m.file} />}
                   {m.text && <p>{m.text}</p>}
@@ -1469,6 +1483,7 @@ function Thread({ older, title, sub, headerActions, messages, meId, nameOf, trad
           {(reply || topic || image) && (
             <div className="tp-attach">
               {image && <img src={image.src} alt="Ready to send" />}
+              {topic && <StockLogo symbol={topic.symbol} size="sm" />}
               <span>{topic ? `About ${contractLabel(topic)}` : reply ? `Replying to: ${previewOf(reply)}` : "Photo ready to send"}</span>
               <button type="button" aria-label="Remove" onClick={() => { setReply(null); setImage(null); onTopicClear?.(); }}><Icon name="x" /></button>
             </div>
@@ -1528,7 +1543,7 @@ function MarketWatch() {
               const ch = x ? ((x.ltp - x.prevClose) / x.prevClose) * 100 : 0;
               return (
                 <tr key={u.symbol}>
-                  <td><b>{u.symbol}</b><small>{u.name}</small></td>
+                  <td><div className="tp-co"><StockLogo symbol={u.symbol} size="sm" /><div><b>{u.symbol}</b><small>{u.name}</small></div></div></td>
                   <td className={`r ${m.live ? "" : "off"}`}><b>{x ? num(x.ltp) : "—"}</b></td>
                   <td className="r">{x ? <span className={m.live ? (ch >= 0 ? "pos" : "neg") : "off"}>{ch >= 0 ? "+" : "−"}{Math.abs(ch).toFixed(2)}%</span> : "—"}</td>
                   <td className="r opt">{x?.bid ? num(x.bid) : "—"}</td><td className="r opt">{x?.ask ? num(x.ask) : "—"}</td>
@@ -1578,7 +1593,7 @@ function PushOptions() {
 }
 
 const NOTICE_ICONS = { trade: "active", channel: "channels", reply: "inbox", client: "user", verify: "shield", complaint: "alert", platform: "megaphone" };
-function Notifications({ notices, onOpen, muted = [], muteOptions }) {
+function Notifications({ notices, trades, onOpen, muted = [], muteOptions }) {
   const { act, backend, parts } = useApp();
   const unread = notices.filter((n) => !n.read).length;
   return (
@@ -1588,7 +1603,7 @@ function Notifications({ notices, onOpen, muted = [], muteOptions }) {
           <ul className="tp-list">
             {notices.slice(0, 100).map((n) => (
               <li key={n.id}><button className={n.read ? "" : "new"} onClick={() => { act({ type: "notice.read", id: n.id }); onOpen(n); }}>
-                <span className="ic"><Icon name={NOTICE_ICONS[n.type] || "bell"} /></span><span className="tx"><b>{n.text}</b><small>{fmtWhen(n.at)}</small></span></button></li>
+                <StockLogo symbol={trades.get(n.tradeId)?.symbol} fallback={<span className="ic"><Icon name={NOTICE_ICONS[n.type] || "bell"} /></span>} /><span className="tx"><b>{n.text}</b><small>{fmtWhen(n.at)}</small></span></button></li>
             ))}
           </ul>
         )}
@@ -1688,14 +1703,14 @@ function InstrumentPicker({ value, onChange, segment }) {
   };
   return (
     <div className="tp-picker" ref={wrap} onKeyDown={(ev) => ev.key === "Escape" && setOpen(false)}>
-      <button type="button" className="cur" aria-haspopup="listbox" aria-expanded={open} onClick={() => { setOpen(!open); setAt(0); }}><Avatar text={value} /><b>{value}</b><small>{underlying(value).name}</small><Icon name="chevron" /></button>
+      <button type="button" className="cur" aria-haspopup="listbox" aria-expanded={open} onClick={() => { setOpen(!open); setAt(0); }}><StockLogo symbol={value} /><b>{value}</b><small>{underlying(value).name}</small><Icon name="chevron" /></button>
       {open && (
         <div className="pop">
           <input autoFocus value={q} placeholder="Symbol or company" aria-label="Search instrument" onChange={(ev) => { setQ(ev.target.value); setAt(0); }} onKeyDown={onKey} />
           <ul role="listbox" ref={rows}>
-            {list.map((u, i) => <li key={u.symbol} className={i === at ? "at" : ""} role="option" aria-selected={u.symbol === value}><button type="button" onClick={() => pick(u)}><Avatar text={u.symbol} /><span><b>{u.symbol}</b><small>{u.name || u.exchanges.join(", ")}</small></span><em>{m.quotes[spotKey(u)] ? num(m.quotes[spotKey(u)].ltp) : ""}</em></button></li>)}
+            {list.map((u, i) => <li key={u.symbol} className={i === at ? "at" : ""} role="option" aria-selected={u.symbol === value}><button type="button" onClick={() => pick(u)}><StockLogo symbol={u.symbol} /><span><b>{u.symbol}</b><small>{u.name || u.exchanges.join(", ")}</small></span><em>{m.quotes[spotKey(u)] ? num(m.quotes[spotKey(u)].ltp) : ""}</em></button></li>)}
             {list.length === 0 && (mayType
-              ? <li><button type="button" onClick={() => pick({ symbol: term })}><Avatar text={term} /><span><b>Use {term}</b><small>Check the symbol and lot size</small></span></button></li>
+              ? <li><button type="button" onClick={() => pick({ symbol: term })}><StockLogo symbol={term} /><span><b>Use {term}</b><small>Check the symbol and lot size</small></span></button></li>
               : <li className="none">No match</li>)}
           </ul>
         </div>
@@ -1863,7 +1878,7 @@ function PublishTrade({ view, draft, go }) {
         )}
         {f.segment === "OPT" && <Field label="Option type"><Segmented label="Option type" value={f.optionType} options={[["CE", "Call (CE)", "pos"], ["PE", "Put (PE)", "neg"]]} onChange={(optionType) => set({ optionType })} /></Field>}
         {knownLot == null && expiry && <Field label="Lot size" hint="check with your broker"><CountInput value={f.lotSize ?? ""} onChange={(lot) => set({ lotSize: lot })} /></Field>}
-        {key && <div className="tp-quote"><div><b>{contractLabel(c)}</b>{badStrike ? <small className="neg">Not a listed strike. The nearest is {nearStrikes}.</small> : <small>{SEGMENT_NAMES[segmentCode(c)]}{f.segment !== "EQ" && lotSize ? `, lot size ${lotSize}` : ""}</small>}</div>{!manual && <LivePrice c={c} />}</div>}
+        {key && <div className="tp-quote"><div className="tp-co"><StockLogo symbol={c.symbol} /><div><b>{contractLabel(c)}</b>{badStrike ? <small className="neg">Not a listed strike. The nearest is {nearStrikes}.</small> : <small>{SEGMENT_NAMES[segmentCode(c)]}{f.segment !== "EQ" && lotSize ? `, lot size ${lotSize}` : ""}</small>}</div></div>{!manual && <LivePrice c={c} />}</div>}
       </Card>
 
       <Card title="2. Order and levels">
@@ -1920,7 +1935,7 @@ function ModifyModal({ t, onClose }) {
   const errors = levelErrors(next, live ? q?.ltp : null);
   const save = async () => { if (await act({ type: "trade.modify", id: t.id, entry, sl, targets, price: live ? q?.ltp : null })) { toast("Levels changed. Clients were informed."); onClose(); } };
   return (
-    <Modal title={`Change levels: ${contractLabel(t)}`} onClose={onClose} footer={<><button className="tp-btn" onClick={onClose}>Back</button><button className="tp-btn primary" disabled={errors.length > 0} onClick={save}>Save and inform clients</button></>}>
+    <Modal title={`Change levels: ${contractLabel(t)}`} symbol={t.symbol} onClose={onClose} footer={<><button className="tp-btn" onClick={onClose}>Back</button><button className="tp-btn primary" disabled={errors.length > 0} onClick={save}>Save and inform clients</button></>}>
       <div className="tp-row"><Field label="Entry price" hint={isOpen(t) ? "already active" : ""}><PriceInput aria-label="Entry price" value={entry} disabled={isOpen(t)} onChange={setEntry} /></Field><Field label="Stop loss"><PriceInput aria-label="Stop loss" tone="sl" from={entry} value={sl} onChange={setSl} /></Field></div>
       <div className="tp-row three">{[0, 1, 2].map((i) => <Field key={i} label={`Target ${i + 1}`} hint={i < t.hits ? "hit" : ""}><PriceInput aria-label={`Target ${i + 1}`} tone="tp" from={targets[i - 1] || entry} value={targets[i]} disabled={i < t.hits} onChange={(v) => setTargets(targets.map((x, n) => (n === i ? v : x)))} /></Field>)}</div>
       {live && <LivePrice c={t} />}
@@ -1937,7 +1952,7 @@ function PriceModal({ t, event, onClose }) {
   const book = event === "BOOK";
   const save = async () => { if (await act({ type: "trade.record", id: t.id, event, price: tick(price) })) { toast(book ? "Booking recorded. Clients were informed." : "Trade closed. Clients were informed."); onClose(); } };
   return (
-    <Modal title={`${book ? "Book half" : "Close trade"}: ${contractLabel(t)}`} onClose={onClose} footer={<><button className="tp-btn" onClick={onClose}>Back</button><button className="tp-btn primary" disabled={!(tick(price) > 0)} onClick={save}>{book ? "Record booking" : "Close trade"}</button></>}>
+    <Modal title={`${book ? "Book half" : "Close trade"}: ${contractLabel(t)}`} symbol={t.symbol} onClose={onClose} footer={<><button className="tp-btn" onClick={onClose}>Back</button><button className="tp-btn primary" disabled={!(tick(price) > 0)} onClick={save}>{book ? "Record booking" : "Close trade"}</button></>}>
       <Field label="Price"><PriceInput aria-label="Price" from={t.entry} value={price} onChange={setPrice} /></Field>
       <p className="tp-note">Clients see this price as recorded by you. It can&apos;t be changed later.</p>
     </Modal>
@@ -2330,7 +2345,7 @@ function ApApp({ state, apId }) {
           </div>
           <div className={showLog ? "tp-cols" : "tp-cols full"}>
             <TradeRows trades={live} onOpen={(t) => go("active", { tradeId: t?.id })} onShowLog={showLog ? null : () => setShowLog(true)} empty={<Empty icon="active" title="No live trades"><button className="tp-btn primary" onClick={() => go("publish")}>Publish a trade</button></Empty>} />
-            {showLog && <LogCard title="Latest activity" onHide={() => setShowLog(false)} items={view.audit.slice(0, 6).map((x) => ({ key: x.id, at: x.at, title: headline(x.text) }))} />}
+            {showLog && <LogCard title="Latest activity" onHide={() => setShowLog(false)} items={view.audit.slice(0, 6).map((x) => ({ key: x.id, at: x.at, symbol: stockIn(x.text, view.trades), title: headline(x.text) }))} />}
           </div>
         </>
       )}
@@ -2342,7 +2357,7 @@ function ApApp({ state, apId }) {
       {page === "clients" && <MyClients view={view} go={go} />}
       {page === "history" && <TradeHistory trades={view.trades} channelNames={names} forAp />}
       {page === "market" && <MarketWatch />}
-      {page === "alerts" && <Notifications notices={view.notices} muted={ap.muted} onOpen={openNotice} muteOptions={[["reply", "Client messages"], ["channel", "Posts in channels"], ["client", "New clients"]]} />}
+      {page === "alerts" && <Notifications notices={view.notices} trades={tradeMap} muted={ap.muted} onOpen={openNotice} muteOptions={[["reply", "Client messages"], ["channel", "Posts in channels"], ["client", "New clients"]]} />}
       {page === "analytics" && <Analytics view={view} />}
       {page === "compliance" && <Compliance key={route.tab || "checks"} view={view} initialTab={route.tab} />}
       {page === "settings" && <div className={parts.Team ? "tp-cols even" : "tp-cols full"}><div className="tp-stack"><Card title="Workspace"><dl className="tp-details"><div><dt>Name</dt><dd>{ap.name}</dd></div><div><dt>Broker</dt><dd>{ap.broker || "—"}</dd></div><div><dt>Invitation code</dt><dd>{verified ? ap.inviteCode : "After verification"}</dd></div><div><dt>Records</dt><dd>Messages, trades and activity are kept. They can&apos;t be deleted from the app.</dd></div></dl>
@@ -2486,8 +2501,8 @@ function ClientApp({ state, clientId }) {
           <div className={showLog || done.length > 0 ? "tp-cols" : "tp-cols full"}>
             <TradeRows trades={live} onOpen={(t) => go("trades", { tradeId: t?.id })} onShowLog={showLog ? null : () => setShowLog(true)} empty={<Empty icon="active" title="No live trades right now">You will get a notification when your AP publishes one.</Empty>} />
             <div className="tp-stack">
-              {showLog && <LogCard title="Latest updates" onHide={() => setShowLog(false)} items={updates.map((x) => ({ key: x.key, at: x.at, title: contractLabel(x.t), text: headline(x.text) }))} />}
-              {done.length > 0 && <Card title="Recently finished"><ul className="tp-people">{done.slice(0, 3).map((t) => <li key={t.id}><div className="tx"><b>{contractLabel(t)}</b><small>{fmtWhen(t.closedAt)}</small></div><StatusBadge t={t} /></li>)}</ul></Card>}
+              {showLog && <LogCard title="Latest updates" onHide={() => setShowLog(false)} items={updates.map((x) => ({ key: x.key, at: x.at, symbol: x.t.symbol, title: contractLabel(x.t), text: headline(x.text) }))} />}
+              {done.length > 0 && <Card title="Recently finished"><ul className="tp-people">{done.slice(0, 3).map((t) => <li key={t.id}><StockLogo symbol={t.symbol} /><div className="tx"><b>{contractLabel(t)}</b><small>{fmtWhen(t.closedAt)}</small></div><StatusBadge t={t} /></li>)}</ul></Card>}
             </div>
           </div>
         </>
@@ -2499,7 +2514,7 @@ function ClientApp({ state, clientId }) {
       {page === "ap" && <ApDetails ap={view.ap} />}
       {page === "market" && <MarketWatch />}
       {page === "history" && <TradeHistory trades={view.trades} />}
-      {page === "alerts" && <Notifications notices={view.notices} muted={view.me.muted} muteOptions={[["channel", "Channel messages"], ["reply", "Personal replies"]]}
+      {page === "alerts" && <Notifications notices={view.notices} trades={tradeMap} muted={view.me.muted} muteOptions={[["channel", "Channel messages"], ["reply", "Personal replies"]]}
         onOpen={(n) => { const to = clientRoute(n, view.trades); go(to.page, to); }} />}
       {page === "account" && <ClientAccount view={view} />}
     </Shell>
@@ -2861,6 +2876,8 @@ const CSS = `
 .tp-badge{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:99px;font-size:12px;font-weight:800;white-space:nowrap;background:var(--paper);color:var(--ink-3)}
 .tp-badge.active{background:var(--blue-wash);color:var(--blue-ink)} .tp-badge.win{background:var(--green-wash);color:var(--green)} .tp-badge.loss{background:var(--red-wash);color:var(--red)} .tp-badge.pending{background:var(--amber-wash);color:var(--amber)}
 .tp-av{width:40px;height:40px;flex-shrink:0;border-radius:12px;display:grid;place-items:center;font-size:13px;font-weight:800} .tp-av.round{border-radius:50%} .tp-av svg{font-size:18px}
+.tp-av.sm{width:30px;height:30px;border-radius:9px;font-size:10.5px} .tp-av.xs{width:20px;height:20px;border-radius:6px;font-size:8px} .tp-av.logo{object-fit:contain;border:1px solid var(--line);background:#fff}
+.tp-co{display:flex;align-items:center;gap:10px;min-width:0} .tp-co>div{min-width:0}
 .tp-side{padding:3px 8px;border-radius:7px;font-size:11.5px;font-weight:800;color:#fff} .tp-side.buy{background:var(--green)} .tp-side.sell{background:var(--red)}
 .tp-field{display:flex;flex-direction:column;gap:6px;margin-top:12px;min-width:0} .tp-field>span:first-child{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;font-weight:700;color:var(--ink-2)}
 .tp-card>header+.tp-field,.tp-card>header+.tp-row>.tp-field{margin-top:0}
@@ -2928,8 +2945,8 @@ const CSS = `
 .tp-facts{margin-top:14px!important;padding:6px 14px!important;border-radius:12px;background:var(--paper)} .tp-facts div{display:flex;justify-content:space-between;padding:7px 0} .tp-facts dt{font-size:13px;color:var(--ink-3);font-weight:600} .tp-facts dd{font-weight:800} .tp-warn{margin-top:12px!important}
 
 /* lists */
-.tp-list li+li{border-top:1px solid var(--line-2)} .tp-list button{display:flex;align-items:center;gap:12px;width:100%;padding:11px 6px;border:0;background:none;text-align:left} .tp-list button:hover{background:var(--paper)} .tp-list .ic{width:36px;height:36px;flex-shrink:0;border-radius:11px;display:grid;place-items:center;font-size:17px;background:var(--paper);color:var(--ink-3)} .tp-list .tx{display:flex;flex-direction:column;min-width:0} .tp-list b{font-weight:600;overflow-wrap:anywhere} .tp-list .new b{font-weight:800} .tp-list .new .ic{background:var(--blue-wash);color:var(--blue-ink)}
-.tp-people li,.tp-checks li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 0;border-top:1px solid var(--line-2)} .tp-people li:first-child,.tp-checks li:first-child{border-top:0} .tp-people .tx,.tp-checks .tx{flex:1;min-width:180px;display:flex;flex-direction:column} .tp-people b,.tp-checks b{font-weight:700}
+.tp-list li+li{border-top:1px solid var(--line-2)} .tp-list button{display:flex;align-items:center;gap:12px;width:100%;padding:11px 6px;border:0;background:none;text-align:left} .tp-list button:hover{background:var(--paper)} .tp-list .ic{width:36px;height:36px;flex-shrink:0;border-radius:11px;display:grid;place-items:center;font-size:17px;background:var(--paper);color:var(--ink-3)} .tp-list .tp-av{width:36px;height:36px;border-radius:11px} .tp-list .tx{display:flex;flex-direction:column;min-width:0} .tp-list b{font-weight:600;overflow-wrap:anywhere} .tp-list .new b{font-weight:800} .tp-list .new .ic{background:var(--blue-wash);color:var(--blue-ink)}
+.tp-people li,.tp-checks li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 0;border-top:1px solid var(--line-2)} .tp-people li:first-child,.tp-checks li:first-child{border-top:0} .tp-people .tx,.tp-checks .tx{flex:1;min-width:180px;display:flex;flex-direction:column} .tp-people .tp-av:not(.round)+.tx{min-width:120px} .tp-people b,.tp-checks b{font-weight:700}
 .tp-invite{display:flex;flex-wrap:wrap;align-items:center;gap:8px} .tp-invite code.long{font-size:12.5px;letter-spacing:0;overflow-wrap:anywhere;user-select:all} .tp-invited{margin-top:8px!important} .tp-asked{margin-top:18px}
 .tp-codes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px!important;padding:14px!important;border-radius:12px;background:var(--paper);text-align:center;font:700 15px ui-monospace,monospace}
 .tp-invite code{padding:8px 14px;border-radius:10px;background:var(--paper);font:800 16px ui-monospace,monospace;letter-spacing:.04em}
@@ -2949,7 +2966,7 @@ const CSS = `
 .tp-pinned{display:flex;align-items:center;gap:8px;padding:8px 16px;background:var(--amber-wash);font-size:12.5px;font-weight:700} .tp-pinned span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .tp-pinned button{border:0;background:none;display:grid;padding:4px}
 .tp-thread .body{flex:1;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:16px;background:var(--paper)}
 .tp-msg{display:flex;flex-direction:column;align-items:flex-start;margin-bottom:14px} .tp-msg.me{align-items:flex-end} .tp-msg .bub{max-width:min(520px,88%);padding:10px 14px;border:1px solid var(--line);border-radius:16px 16px 16px 5px;background:#fff;overflow-wrap:anywhere} .tp-msg .bub p{white-space:pre-wrap} .tp-msg.me .bub{border-radius:16px 16px 5px 16px;background:var(--blue-ink);border-color:var(--blue-ink);color:#fff}
-.tp-msg .bub img{display:block;max-width:100%;max-height:300px;border-radius:10px;margin-bottom:6px} .tp-msg .quo{display:block;margin-bottom:6px;padding:5px 9px;border-left:3px solid currentColor;border-radius:6px;background:rgba(127,140,160,.16);font-size:12.5px;font-weight:600} .tp-msg .ann{display:flex;align-items:center;gap:6px;margin-bottom:4px;font-size:12px;font-weight:800} .tp-msg.announcement .bub{border-color:#F6DDA8;background:var(--amber-wash);color:var(--ink)} .tp-msg .ann{color:var(--amber)}
+.tp-msg .bub img{display:block;max-width:100%;max-height:300px;border-radius:10px;margin-bottom:6px} .tp-msg .quo{display:block;margin-bottom:6px;padding:5px 9px;border-left:3px solid currentColor;border-radius:6px;background:rgba(127,140,160,.16);font-size:12.5px;font-weight:600} .tp-msg .quo .tp-av{display:inline-block;margin:0 6px 0 0;border-radius:6px;vertical-align:-5px} .tp-msg .ann{display:flex;align-items:center;gap:6px;margin-bottom:4px;font-size:12px;font-weight:800} .tp-msg.announcement .bub{border-color:#F6DDA8;background:var(--amber-wash);color:var(--ink)} .tp-msg .ann{color:var(--amber)}
 .tp-msg .tp-mini{width:min(460px,100%)} .tp-msg .mt{display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11.5px;font-weight:600;color:var(--ink-3)} .tp-msg .mt em{font-style:normal;font-weight:700} .tp-msg .mt button{border:0;background:none;display:grid;padding:5px;margin:-3px 0;color:var(--ink-3)} .tp-msg .mt button:hover{color:var(--ink)}
 .tp-update{display:flex;align-items:center;gap:8px;width:fit-content;max-width:100%;margin:0 auto 14px;padding:7px 13px;border-radius:99px;background:#fff;border:1px solid var(--line);font-size:12.5px;font-weight:600;color:var(--ink-2)} .tp-update svg{color:var(--blue)} .tp-update time{color:var(--ink-3);white-space:nowrap}
 .tp-lock{display:flex;align-items:center;gap:8px;padding:14px 16px!important;border-top:1px solid var(--line-2);font-size:13px;font-weight:700;color:var(--ink-3)}
@@ -2958,7 +2975,7 @@ const CSS = `
 
 /* windows and toasts */
 .tp-modal-bg{position:fixed;inset:0;z-index:60;display:grid;place-items:center;padding:16px;background:rgba(14,23,38,.55)} .tp-modal{width:100%;max-width:520px;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);overflow-y:auto;overscroll-behavior:contain;padding:20px;border-radius:20px;background:#fff;outline:none;animation:tpPop .16s ease}
-.tp-modal>header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px} .tp-modal>header h2{font-size:18px;font-weight:800} .tp-modal>header button{width:36px;height:36px;border:0;border-radius:10px;background:var(--paper);display:grid;place-items:center;font-size:18px} .tp-modal>footer{display:flex;justify-content:flex-end;gap:10px;margin-top:18px} .tp-modal .tp-ltp{margin-top:14px}
+.tp-modal>header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px} .tp-modal>header h2{flex:1;font-size:18px;font-weight:800} .tp-modal>header button{width:36px;height:36px;border:0;border-radius:10px;background:var(--paper);display:grid;place-items:center;font-size:18px} .tp-modal>footer{display:flex;justify-content:flex-end;gap:10px;margin-top:18px} .tp-modal .tp-ltp{margin-top:14px}
 .tp-toasts{position:fixed;right:20px;top:64px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:min(400px,calc(100vw - 24px))} .tp-toasts div{display:flex;align-items:center;gap:9px;padding:12px 14px;border-radius:12px;background:var(--ink);color:#fff;font-size:13.5px;font-weight:700;box-shadow:0 16px 34px -14px rgba(14,23,38,.7);animation:tpPop .16s ease} .tp-toasts svg{font-size:17px;color:#4FE3A8} .tp-toasts .error svg{color:#FF8589} .tp-toasts .info svg{color:#8DB8FF}
 .tp-join{display:grid;place-items:center;min-height:calc(100vh - 48px);padding:20px 14px} .tp-join form{width:100%;max-width:420px;padding:26px} .tp-join h1{font-size:21px;font-weight:800;letter-spacing:-.02em;margin-bottom:6px} .tp-join .wide{margin-top:18px}
 @keyframes tpUp{0%{background:#BFE8D6}} @keyframes tpDown{0%{background:#F9CFD1}} @keyframes tpPop{from{opacity:0;transform:translateY(6px)}}
@@ -2977,7 +2994,7 @@ const CSS = `
   .tp-tiles{gap:10px} .tp-tile{padding:13px} .tp-tile .vis{display:none} .tp-tile .val{font-size:21px} .tp-tile .note{white-space:normal}
   .tp-demo{padding:8px 14px;gap:8px} .tp-demo .sp{display:none} .tp-root .tp-demo select{flex:1 1 0;width:0;min-width:70px;padding:0 6px} .tp-demo .tp-seg button{padding:0 10px} .tp-demo .drop{display:none!important} .tp-demo .tp-btn{margin-left:auto} .tp-demo em{order:9;flex:1 1 100%} .tp-card{padding:15px}
   .tp-publish{grid-template-columns:minmax(0,1fr);grid-template-rows:none} .tp-publish>:nth-child(n){grid-column:1;grid-row:auto}
-  .tp-rows button{grid-template-columns:auto minmax(0,1fr) auto;gap:3px 12px} .tp-rows .tp-av{grid-row:1/span 3;align-self:start} .tp-rows .tx,.tp-rows .rt{display:contents} .tp-rows .tx b{grid-area:1/2} .tp-rows .rt b{grid-area:1/3;text-align:right} .tp-rows .tx small{grid-area:2/2/3/4} .tp-rows .st{grid-area:3/2;flex-wrap:wrap;gap:4px 8px;padding-top:3px} .tp-rows .rt small{grid-area:3/3;align-self:center;text-align:right} .tp-chat{padding:0} .tp-details>div{grid-template-columns:1fr;gap:2px} .tp-timeline li{grid-template-columns:1fr;gap:1px} .tp-table .opt{display:none} .tp-table td,.tp-table th{padding:9px 5px}
+  .tp-rows button{grid-template-columns:auto minmax(0,1fr) auto;gap:3px 12px} .tp-rows .tp-av{grid-row:1/span 3;align-self:start} .tp-rows .tx,.tp-rows .rt{display:contents} .tp-rows .tx b{grid-area:1/2} .tp-rows .rt b{grid-area:1/3;text-align:right} .tp-rows .tx small{grid-area:2/2/3/4} .tp-rows .st{grid-area:3/2;flex-wrap:wrap;gap:4px 8px;padding-top:3px} .tp-rows .rt small{grid-area:3/3;align-self:center;text-align:right} .tp-chat{padding:0} .tp-details>div{grid-template-columns:1fr;gap:2px} .tp-timeline li{grid-template-columns:1fr;gap:1px} .tp-table .opt{display:none} .tp-table-wrap{margin:0 -9px} .tp-table td,.tp-table th{padding:9px 3px} .tp-table .tp-co{gap:7px} .tp-table .tp-av{width:24px;height:24px;border-radius:7px}
   .tp-bar .tp-search{flex:1 1 100%} .tp-thread>header{padding:10px 12px;gap:8px} .tp-thread .tp-icons{gap:3px} .tp-thread .tp-icons button{width:34px} .tp-actions .tp-btn{flex:1 1 auto} .tp-callout{flex-wrap:wrap}
   .tp-modal-bg{padding:0;place-items:end stretch} .tp-modal{max-width:none;max-height:94vh;max-height:94dvh;border-radius:20px 20px 0 0} .tp-modal>footer .tp-btn{flex:1;min-height:46px} .tp-foot .tp-btn{flex:1;min-height:46px} .tp-toasts{left:12px;right:12px;max-width:none}
 }

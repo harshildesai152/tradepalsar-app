@@ -13,9 +13,9 @@ for d in "mdpi 48" "hdpi 72" "xhdpi 96" "xxhdpi 144" "xxxhdpi 192"; do set -- $d
   convert $icon/maskable-512.png -resize "$(($2 * 9 / 4))x$(($2 * 9 / 4))" "$w/res/mipmap-$1/ic_front.png"
 done
 fonts=node_modules/@fontsource-variable/manrope/files
-cp web/index.html web/app.css "$w/assets"; cp "$fonts/manrope-latin-wght-normal.woff2" "$w/assets/latin.woff2"; cp "$fonts/manrope-latin-ext-wght-normal.woff2" "$w/assets/latin-ext.woff2"
+cp -r web/index.html web/app.css ../../web/public/logos "$w/assets"; cp "$fonts/manrope-latin-wght-normal.woff2" "$w/assets/latin.woff2"; cp "$fonts/manrope-latin-ext-wght-normal.woff2" "$w/assets/latin-ext.woff2"
 # one React for the screens and for this page, even when apps/web has its own copy
-node_modules/.bin/esbuild web/main.jsx --alias:react=./node_modules/react --alias:react-dom=./node_modules/react-dom --bundle --minify --charset=utf8 --jsx=automatic --target=chrome87 --define:process.env.NODE_ENV='"production"' --outfile="$w/assets/app.js" --log-level=warning
+node_modules/.bin/esbuild web/main.jsx --alias:react=./node_modules/react --alias:react-dom=./node_modules/react-dom --bundle --minify --charset=utf8 --jsx=automatic --target=chrome87 --define:process.env.NODE_ENV='"production"' --define:process.env.NEXT_PUBLIC_LOGOS='"logos"' --outfile="$w/assets/app.js" --log-level=warning
 mkdir "$w/gen"; aapt package -m -J "$w/gen" -M AndroidManifest.xml -S "$w/res" -I $jar
 javac -nowarn -source 8 -target 8 -Xlint:-options -bootclasspath $jar -d "$w/classes" java/app/tradepulsar/demo/*.java "$w"/gen/app/tradepulsar/demo/R.java
 dalvik-exchange --dex --min-sdk-version=24 --output="$w/classes.dex" "$w/classes"

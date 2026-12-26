@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - "apps/web/src/components/desk/**"
+      - "apps/web/public/logos/**"
       - "apps/mobile/**"
       - ".github/workflows/android-apk.yml"
   workflow_dispatch:

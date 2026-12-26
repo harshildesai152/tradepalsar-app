@@ -13,6 +13,9 @@ Nothing in that backend was changed for it.
 
 - Nobody sees a page before the server has accepted their email and password (`apk/web/Login.jsx`, `main.jsx`).
 - The address of the backend is `api_host` in `apk/res/values/app.xml`. The app talks to nothing else.
+- **Stock logos** are inside the APK: `apps/web/public/logos/<SYMBOL>.webp`, made from the website's `apps/frontend/public/logos`
+  with `apps/web/scripts/make_logos.py`. The website is only read. A stock without a logo there shows its letters, as on the website.
+  To add one, put it into the website's folder first, run the script and push: GitHub then builds a new APK.
 - **The screens still show demo data.** To make one of them real, call the backend with `apk/web/api.js`:
 
   ```js

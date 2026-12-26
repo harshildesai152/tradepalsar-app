@@ -2,6 +2,9 @@
 
 ## 0.4.0 (in progress), one working app on the existing database, not deployed
 
+### Stock logos
+- **Every stock and its contracts show the company's logo**, the same ones as on the Trade Pulsar website: trades, history, chat, prices, notifications, latest activity and the form for a new trade. They are part of the app, so they also show without internet. An index, or a stock the website has no logo for, keeps its letters.
+
 ### Accounts, team and administration
 - **Forgotten password** and **confirmed email addresses**, by email. A new password signs out every other device at once.
 - **Recovery codes** for a lost phone, and a list of the devices that are signed in.
