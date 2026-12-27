@@ -35,7 +35,7 @@ Nothing in that backend was changed for it.
 `apk/web/site/` holds the pages of the Trade Pulsar website that the app shows. So far there is one.
 
 - `components/sectorflux/SectorFlux.jsx`, `lib/sectorFlux.js`, `lib/market.js` and `components/ui/sector-logos/` are the website's
-  own files, unchanged, from its commit `d13bd9c` (27 December 2026). Change them on the website, not here.
+  own files, unchanged, from its commit `4e0b9f5` (27 December 2026). Change them on the website, not here.
 - `SectorScope.jsx` does what `SectorScopeStructureDashboard.js` does on the website: it asks `/api/sector-flux` and
   `/api/sector-flux/live` at the same pace, with the login of the app. `components/ui/*.jsx` are the website's two logo components
   without Next and Tailwind.
@@ -47,6 +47,7 @@ Nothing in that backend was changed for it.
   cp $S/components/ui/sector-logos/* $D/components/ui/sector-logos/
   ```
 - The app's general styles end at `.tp-site`, the frame of such a page. The general styles that the page gets on the website are in `apk/web/app.css`.
+  So is the one difference on phones: every stock has its logo and its whole name, where the website leaves the logo out and cuts long names.
 - It needs an Android System WebView of 2024 or later (version 123). An older one shows what to update.
 - For another page, add it to `PAGES` in `apk/web/main.jsx` and give it a line with `site: true` in `nav` of `ApApp`.
 

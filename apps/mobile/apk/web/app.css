@@ -37,6 +37,24 @@
 .tp-site .site-note{margin:12px 14px 0;padding:8px 12px;border:1px solid var(--line);border-radius:14px;background:#fff;color:#5A6676;font:700 11px/1.5 Inter,sans-serif;letter-spacing:.05em;text-transform:uppercase}
 .tp-site .site-note.warn{border-color:#F2C879;background:#FFF7E8;color:#8A5A00;letter-spacing:0;text-transform:none}
 .tp-site .sx{min-height:0}
+/* Every stock with its logo and its whole name, also on phones: there the website leaves out the logo and cuts long names.
+   The longest name (WOCKPHARMA) and a price of 45,000.00 have to fit. */
+@container sc (max-width:335px){
+  .tp-site .sx .ss-av{display:inline-flex;width:20px;height:20px}
+  .tp-site .sx .ss-row{grid-template-columns:16px minmax(0,1fr) 58px 66px;column-gap:6px;padding-left:6px;padding-right:6px}
+  .tp-site .sx .ss-row-head{grid-template-columns:16px minmax(0,1fr) 72px 66px}
+  .tp-site .sx .ss-pill{min-width:56px;padding-left:4px;padding-right:4px;font-size:11.5px} .tp-site .sx .ss-ltp{font-size:12px}
+}
+@container sc (max-width:297px){ /* screens of 320 to 359 px */
+  .tp-site .sx .ss-av{width:18px;height:18px} .tp-site .sx .ss-sym{gap:5px} .tp-site .sx .ss-sym b{font-size:11px}
+  .tp-site .sx .ss-row{grid-template-columns:16px minmax(0,1fr) 52px 58px;column-gap:4px;padding-left:4px;padding-right:4px}
+  .tp-site .sx .ss-row-head{grid-template-columns:16px minmax(0,1fr) 72px 58px}
+  .tp-site .sx .ss-pill{min-width:50px;padding-left:3px;padding-right:3px;font-size:10.5px} .tp-site .sx .ss-ltp{font-size:10.5px}
+}
+@container app (max-width:400px){.tp-site .t-vol .t-tr,.tp-site .t-bd .t-tr{column-gap:5px;padding-left:6px;padding-right:6px} .tp-site .t-tr .t-nm{font-size:12px}}
+@container app (max-width:374px){.tp-site .t-tr .t-nm{font-size:11px} .tp-site .t-kpi-v .t-nm{font-size:15px;letter-spacing:-.03em}}
+@container app (max-width:359px){.tp-site .t-tr .t-nm{white-space:normal;overflow-wrap:anywhere;line-height:1.15} .tp-site .t-kpi-v .t-nm{font-size:12.5px}}
+.tp-site .t-chart svg{overflow:visible} /* the first name under the bars of "What built the move" */
 .tp-site .sx-brand{display:none} /* the app shows the page's name above it */
 @media (max-width:920px){.tp-site .sx .sx-top{bottom:78px}} /* above the menu, as on the website */
 

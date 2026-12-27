@@ -1391,7 +1391,7 @@ const SectorScopeApp = (() => {
 
    Modules (tabs in the top bar, keys 1 to 5, T theme, D density)
      Overview          every sector ranked by % change, session replay, a card of
-                       stocks for each sector, search, filters and jump chips
+                       stocks for each sector, search and filters
      Relative strength sectors against the index over 1D / 1W / 1M
      Breadth           who really drives a sector's move (waterfall + gauge)
      Volume check      is a big move backed by volume?
@@ -3139,7 +3139,7 @@ function SectorScope({
     return () => ro.disconnect();
   }, []);
 
-  // the sticky search / jump bar steps out of the way while you scroll down through the cards
+  // the sticky search bar steps out of the way while you scroll down through the cards
   // and returns as soon as you scroll up, so it never covers the stocks you are reading
   const bar2Ref = useRef(null);
   const [barHidden, setBarHidden] = useState(false);
@@ -3222,22 +3222,8 @@ function SectorScope({
 
         {!noData && (
           <>
-            <div className="ss-sec-head">
-              <div>
-                <h3 className="ss-sec-title">Sector stocks</h3>
-              </div>
-              <div className="ss-sec-tools">
-                {selected != null && orderDiffers && !playing && (
-                  <button className="ss-chipbtn" onClick={() => setSelected(null)} title="Cards keep their order while a sector is open">↻ Re-sort cards</button>
-                )}
-                <button className="ss-switch" role="switch" aria-checked={view === "list"} onClick={() => setView(view === "grid" ? "list" : "grid")}>
-                  <span className="ss-track"><i /></span>
-                  <span>View: {view}</span>
-                </button>
-              </div>
-            </div>
-
             <div ref={bar2Ref} className={`ss-bar2 ${barHidden ? "is-hidden" : ""}`}>
+              <h3 className="ss-sec-title">Sector stocks</h3>
               <label className="ss-search">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
                 <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search sector or stock"
@@ -3251,14 +3237,15 @@ function SectorScope({
                   </button>
                 ))}
               </div>
-              <nav className="ss-chips" aria-label="Jump to sector">
-                {visible.map((r) => (
-                  <button key={r.sector} className={`ss-chip ${r.change >= 0 ? "is-up" : "is-dn"} ${selected === r.sector ? "is-sel" : ""}`}
-                    onClick={() => pick(r.sector)} aria-current={selected === r.sector ? "true" : undefined}>
-                    <SectorLogo name={r.sector} />{labelOf(r)} <span className="ss-mono">{pct(r.change)}</span>
-                  </button>
-                ))}
-              </nav>
+              <div className="ss-sec-tools">
+                {selected != null && orderDiffers && !playing && (
+                  <button className="ss-chipbtn" onClick={() => setSelected(null)} aria-label="Re-sort cards" title="Re-sort cards. They keep their order while a sector is open">↻<span>Re-sort cards</span></button>
+                )}
+                <button className="ss-switch" role="switch" aria-checked={view === "list"} aria-label="List view" onClick={() => setView(view === "grid" ? "list" : "grid")}>
+                  <span className="ss-track"><i /></span>
+                  <span><span className="ss-vw">View: </span>{view}</span>
+                </button>
+              </div>
             </div>
 
             <div className={`ss-grid ${view === "list" ? "is-list" : ""}`}>
@@ -3597,7 +3584,7 @@ const CSS = `
 .ss-tab:hover{color:var(--ink)}
 .ss-tab.is-on{background:var(--accent);color:#fff;box-shadow:0 4px 14px -4px var(--accent)}
 .ss-theme:focus-visible,.ss-chipbtn:focus-visible,.ss-tab:focus-visible,.ss-refresh:focus-visible,.ss-viewall:focus-visible,
-.ss-acts button:focus-visible,.ss-switch:focus-visible,.ss-chip:focus-visible,.ss-seg button:focus-visible,
+.ss-acts button:focus-visible,.ss-switch:focus-visible,.ss-seg button:focus-visible,
 .ss-state button:focus-visible,.ss-bulk button:focus-visible,.ss-play:focus-visible,.ss-speed:focus-visible,.ss-tag:focus-visible,
 button.ss-cnt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
@@ -3696,10 +3683,9 @@ button.ss-cnt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ss-refresh:hover{border-color:var(--accent)}
 .ss-refresh.is-spin svg{animation:ss-spin .8s linear infinite}
 
-/* sector stocks section header + sticky search / jump bar */
-.ss-sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:8px}
+/* sector stocks panel: title, search, filter and view in one line */
 .ss-sec-title{margin:0;font-size:15px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
-.ss-sec-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.ss-sec-tools{display:flex;align-items:center;gap:12px;flex:none;min-height:var(--ctl)}.ss-sec-tools .ss-chipbtn{gap:7px}
 .ss-switch{
   display:inline-flex;align-items:center;gap:10px;border:0;background:transparent;cursor:pointer;color:var(--muted);
   font:inherit;font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:4px;
@@ -3716,7 +3702,7 @@ button.ss-cnt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   box-shadow:0 8px 24px -16px rgba(15,23,42,.35);
 }
 .ss-search{
-  display:flex;align-items:center;gap:8px;flex:0 0 220px;background:var(--card2);border:1px solid var(--line);
+  display:flex;align-items:center;gap:8px;flex:1 1 150px;min-width:0;background:var(--card2);border:1px solid var(--line);
   border-radius:99px;padding:0 12px;color:var(--muted);
 }
 .ss-search:focus-within{border-color:var(--accent)}
@@ -3731,17 +3717,6 @@ button.ss-cnt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   color:var(--muted);padding:6px 12px;border-radius:99px;white-space:nowrap;
 }
 .ss-seg button.is-on{background:var(--accent);color:#fff}
-.ss-chips{display:flex;gap:6px;overflow-x:auto;flex:1;min-width:0;scrollbar-width:none;padding:2px}
-.ss-chips::-webkit-scrollbar{display:none}
-.ss-chip{
-  flex:none;border:0;cursor:pointer;font:inherit;font-size:11.5px;font-weight:700;padding:6px 11px;border-radius:99px;
-  display:inline-flex;gap:6px;align-items:baseline;white-space:nowrap;transition:filter .15s,box-shadow .15s;
-}
-.ss-chip span{font-size:10.5px;font-weight:700}
-.ss-chip.is-up{color:var(--up);background:var(--up-soft)}
-.ss-chip.is-dn{color:var(--dn);background:var(--dn-soft)}
-.ss-chip:hover{filter:brightness(1.1)}
-.ss-chip.is-sel{box-shadow:inset 0 0 0 2px var(--accent)}
 
 /* grid of sector cards */
 .ss-grid{display:grid;grid-template-columns:1fr;gap:20px;align-items:stretch}
@@ -3855,13 +3830,18 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
   .ss-tbl,.ss-tbl.has-spark,.ss-tbl.has-vol,.ss-tbl.has-spark.has-vol{--cols:20px minmax(0,1fr) 78px 78px}
   .ss-acts{display:none}
 }
+@container ssp (max-width:920px){.ss-sec-tools .ss-chipbtn{width:var(--ctl);padding:0;justify-content:center;font-size:15px}.ss-sec-tools .ss-chipbtn span{display:none}}
 @container ssp (max-width:760px){
   .ss-tl{grid-template-columns:1fr auto;grid-template-areas:"c t" "s s";row-gap:10px}
   .ss-tl-ctrl{grid-area:c}.ss-tl-time{grid-area:t}.ss-slider{grid-area:s}
-  .ss-bar2{flex-wrap:wrap}
-  .ss-search{flex:1 1 100%}
-  .ss-chips{flex:1 1 100%}
+  .ss-bar2{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t v" "s f";gap:10px 12px}
+  .ss-sec-title{grid-area:t}.ss-sec-tools{grid-area:v;justify-self:end}.ss-search{grid-area:s}.ss-seg{grid-area:f}
   .ss-sc{scroll-margin-top:calc(var(--ss-sticky,8px) + 140px)}
+}
+@container ssp (max-width:480px){
+  .ss-bar2{grid-template-areas:"t v" "s s" "f f"}
+  .ss-seg{display:flex}.ss-seg button{flex:1 1 0}
+  .ss-vw{display:none}
 }
 @media (max-width:560px){
     .ss-card{padding:16px;border-radius:20px;gap:16px}
@@ -3900,7 +3880,7 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .ss-bar2{top:calc(var(--bar-h) + var(--ss-sticky,8px))}
 .ss-sc{scroll-margin-top:calc(var(--bar-h) + var(--ss-sticky,8px) + 84px)}
 .ss-refresh{width:var(--ctl);height:var(--ctl)}
-.ss-sec-title{text-transform:none;letter-spacing:-.01em;font-size:16px}
+.ss-sec-title{text-transform:none;letter-spacing:-.01em;font-size:16px;flex:none;white-space:nowrap;padding:0 6px 0 4px}
 
 /* back-to-chart: sticks in the right-hand margin, no measuring or fixed positioning */
 .ss-topwrap{position:sticky;top:calc(var(--bar-h) + var(--ss-sticky,8px) + 8px);height:0;margin-bottom:-16px;z-index:25;display:flex;justify-content:flex-end;pointer-events:none}
@@ -3943,27 +3923,24 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .t-btn,.ss-chipbtn{height:var(--ctl);padding-top:0;padding-bottom:0;display:inline-flex;align-items:center;line-height:1}
 .t-app select,.t-app input[type=number],.t-app input:not([type]){height:var(--ctl)}
 .t-check,.t-sel,.t-range{min-height:var(--ctl)}
-.ss-sec-head{align-items:center}
 .ss-bar2{transition:transform .25s ease,background-color .25s,border-color .25s,color .25s}
 .ss-bar2.is-hidden{transform:translateY(calc(-100% - var(--bar-h) - var(--ss-sticky,8px) - 14px));pointer-events:none}
 .ss-bar2.is-hidden:focus-within{transform:none;pointer-events:auto}
 .ss-search{height:var(--ctl)}
 .ss-search input{padding:0;height:100%}
 .ss-seg{height:var(--ctl);align-items:stretch}
-.ss-seg button{height:calc(var(--ctl) - 8px);padding:0 13px;display:inline-flex;align-items:center;line-height:1}
-.ss-chip{height:28px;align-items:center;padding-top:0;padding-bottom:0;line-height:1}
-.ss-chips{align-items:center}
+.ss-seg button{height:calc(var(--ctl) - 8px);padding:0 13px;display:inline-flex;align-items:center;justify-content:center;gap:6px;line-height:1}
 /* sector logos: as tall as the status dot's ring and the % beside it, so no row grows */
 .ss-slogo{width:28px;height:28px;flex:none;margin-right:-3px}
 @container sc (max-width:372px){.ss-ptitle{gap:8px}.ss-slogo{width:24px;height:24px;margin-right:0}}
-.ss-chip img,.t-chip img{width:18px;height:18px;flex:none;align-self:center;margin-left:-5px}
+.t-chip img{width:18px;height:18px;flex:none;align-self:center;margin-left:-5px}
 
 /* sector names use a trading-terminal face: monospaced, uppercase, tabular */
 .ss-xl{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.04em;text-transform:uppercase}
 .t-svg-d{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-size:10.5px;letter-spacing:.03em;text-transform:uppercase}
 .ss-ptitle h3{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-size:13.5px;font-weight:700;letter-spacing:.05em}
-.ss-chip,.t-chip{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.03em;text-transform:uppercase}
-.ss-chip span,.t-chip span{text-transform:none;letter-spacing:0}
+.t-chip{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.03em;text-transform:uppercase}
+.t-chip span{text-transform:none;letter-spacing:0}
 .t-rs .t-tr b[role=cell]{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-size:12px;letter-spacing:.03em;text-transform:uppercase}
 .ss-tip-top b{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-size:11.5px;letter-spacing:.03em;text-transform:uppercase}
 
