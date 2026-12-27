@@ -3,6 +3,9 @@ import { createRoot } from "react-dom/client";
 import TradePulsar from "../../../web/src/components/desk/TradePulsar.jsx";
 import { onEnd, restore, signOut } from "./api.js";
 import Login, { Logo, useSlow } from "./Login.jsx";
+import SectorScope from "./site/SectorScope.jsx";
+
+const PAGES = { SectorScope }; // pages of the Trade Pulsar website, with its real data
 
 // Nothing of the app is shown until the server has said who this is.
 function App() {
@@ -19,7 +22,7 @@ function App() {
     return stop;
   }, [check]);
 
-  if (user) return <TradePulsar key={user.id} onSignOut={signOut} />; // the screens still show demo data; see README
+  if (user) return <TradePulsar key={user.id} pages={PAGES} onSignOut={signOut} />; // its own screens still show demo data; see README
   if (user === null) return <Login onDone={setUser} />;
   return (
     <main className="gate">
@@ -44,5 +47,6 @@ const press = (selector) => {
 window.tpBack = () => press('.tp-modal > header button[aria-label="Close"]')
   || press(".tp-shell.menu .tp-scrim")
   || press('.tp-picker .cur[aria-expanded="true"]')
+  || press('.sx .veil button[aria-label="Close"]')
   || [...document.querySelectorAll('button.back[aria-label="Back to list"]')].some((b) => b.offsetParent && (b.click(), true))
   || press('.tp-bottom-nav button:first-child:not([aria-current="page"])');

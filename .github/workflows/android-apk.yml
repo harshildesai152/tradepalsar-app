@@ -44,7 +44,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          note="Login through the Trade Pulsar website's backend. The screens still show demo data. Built by GitHub from commit $GITHUB_SHA."
+          note="Login through the Trade Pulsar website's backend. Sector Scope & Stocks shows the website's real data, the other screens still show demo data. Built by GitHub from commit $GITHUB_SHA."
           gh release view demo-apk >/dev/null 2>&1 || gh release create demo-apk --prerelease --title "Trade Pulsar APK" --notes "$note"
           gh release edit demo-apk --title "Trade Pulsar APK" --notes "$note"
           gh release upload demo-apk "$RUNNER_TEMP/Trade-Pulsar-Demo.apk" --clobber

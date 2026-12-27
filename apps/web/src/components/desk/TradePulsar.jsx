@@ -20,6 +20,7 @@
  *  user = { id, name, owner, mayPublish, choices }: `choices` are small display settings, kept with backend.keepChoice(name, value).
  *  start = { page, tradeId, channelId, clientId }: where a notification or a link leads.
  *  parts = { Security, Team, InviteByEmail, Support, Push }: screens that need a real account, see Account.jsx.
+ *  pages = { SectorScope }: pages of the Trade Pulsar website, only where its server can be asked: see apps/mobile/apk/web/site.
  *  backend.isConnected() / watchConnection(fn) are optional: they drive the "Updates may be late" sign.
  *  load() and later updates may carry `market`: { instruments, holidays, openDays }, see configureMarket().
  *
@@ -36,6 +37,7 @@ const ICONS = {
   history: [["path",{"d":"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"}],["path",{"d":"M3 3v5h5"}],["path",{"d":"M12 7v5l4 2"}]],
   clients: [["path",{"d":"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"}],["path",{"d":"M16 3.128a4 4 0 0 1 0 7.744"}],["path",{"d":"M22 21v-2a4 4 0 0 0-3-3.87"}],["circle",{"cx":"9","cy":"7","r":"4"}]],
   inbox: [["path",{"d":"M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"}],["path",{"d":"M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"}]],
+  sectors: [["path",{"d":"M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"}],["path",{"d":"M21.21 15.89A10 10 0 1 1 8 2.83"}]],
   market: [["path",{"d":"M3 3v16a2 2 0 0 0 2 2h16"}],["path",{"d":"m19 9-5 5-4-4-3 3"}]],
   bell: [["path",{"d":"M10.268 21a2 2 0 0 0 3.464 0"}],["path",{"d":"M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"}]],
   analytics: [["path",{"d":"M3 3v16a2 2 0 0 0 2 2h16"}],["path",{"d":"M18 17V9"}],["path",{"d":"M13 17V5"}],["path",{"d":"M8 17v-3"}]],
@@ -1666,7 +1668,8 @@ function useKeyboard(shell) {
 /** Is this page the place in the menu itself, or one of the pages behind its tabs? */
 const holds = (n, page) => n.id === page || !!n.tabs?.some((t) => t.id === page);
 
-/** `nav`: the places in the menu. One with `tabs` holds several pages and opens the first; one with `bell` opens from the bell only. */
+/** `nav`: the places in the menu. One with `tabs` holds several pages and opens the first; one with `bell` opens
+ *  from the bell only; one with `site` is a page of the website: real prices, its own status and its own look. */
 function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, footer }) {
   const [menu, setMenu] = useState(false);
   const { onSignOut } = useApp();
@@ -1698,14 +1701,14 @@ function Shell({ brand, manualNote, nav, page, setPage, bell, now, children, foo
         {footer}
         {onSignOut && <button onClick={onSignOut}><Icon name="back" /><span>Sign out</span></button>}
       </nav>
-      <main className="tp-main" ref={main}>
+      <main className={current?.site ? "tp-main site" : "tp-main"} ref={main}>
         <header className="tp-head">
           <h1>{current?.label}</h1>
-          <div><LinkPill /><FeedPill /><MarketPill now={now} /><button className="tp-bell" aria-label={`Notifications, ${bell} new`} onClick={() => go("alerts")}><Icon name="bell" />{bell > 0 && <i>{bell}</i>}</button></div>
+          <div>{!current?.site && <><LinkPill /><FeedPill /><MarketPill now={now} /></>}<button className="tp-bell" aria-label={`Notifications, ${bell} new`} onClick={() => go("alerts")}><Icon name="bell" />{bell > 0 && <i>{bell}</i>}</button></div>
         </header>
         {current?.tabs && <nav className="tp-tabs" aria-label={current.label}>{current.tabs.map((t) => <button key={t.id} {...mark(t.id === page)} onClick={() => go(t.id)}>{t.label}{count(t)}</button>)}</nav>}
-        {!m.live && m.status !== "connecting" && <p className="tp-banner"><Icon name="alert" /> {m.delayed ? "Prices are delayed, not live. Trades won't update from them." : m.status === "none" ? (manualNote || "Live prices are not connected yet.") : m.status === "stale" && marketPhase(now) === "closed" ? "The market is closed. These are the last known prices." : "Live prices have stopped. Showing the last known prices in grey until the connection is back."}</p>}
-        <Safe key={page}>{children}</Safe>
+        {!current?.site && !m.live && m.status !== "connecting" && <p className="tp-banner"><Icon name="alert" /> {m.delayed ? "Prices are delayed, not live. Trades won't update from them." : m.status === "none" ? (manualNote || "Live prices are not connected yet.") : m.status === "stale" && marketPhase(now) === "closed" ? "The market is closed. These are the last known prices." : "Live prices have stopped. Showing the last known prices in grey until the connection is back."}</p>}
+        <Safe key={page}>{current?.site ? <div className="tp-site">{children}</div> : children}</Safe>
       </main>
       <nav className="tp-bottom-nav" aria-label="Quick">
         {quick.map((n) => link(n, true))}
@@ -2366,7 +2369,7 @@ const apRoute = (n, trades) => {
 };
 
 function ApApp({ state, apId }) {
-  const { now, start, parts, user } = useApp();
+  const { now, start, parts, pages, user } = useApp();
   const view = useMemo(() => apView(state, apId), [state, apId]);
   const tradeMap = useMemo(() => new Map(view.trades.map((t) => [t.id, t])), [view.trades]);
   const [route, setRoute] = useState(() => apRoute(start || {}, view.trades));
@@ -2384,6 +2387,7 @@ function ApApp({ state, apId }) {
   const verified = isVerified(ap, now);
   const nav = [
     { id: "home", label: "Overview", icon: "home", quick: true },
+    ...(pages.SectorScope ? [{ id: "sectors", label: "Sector Scope & Stocks", icon: "sectors", site: true }] : []),
     { id: "publish", label: "Publish Trade", short: "Publish", icon: "publish", quick: true },
     { id: "active", label: "Trades", icon: "active", count: live.length, soft: true, quick: true, tabs: [{ id: "active", label: "Active", count: live.length, soft: true }, { id: "history", label: "History" }, { id: "analytics", label: "Analytics" }] },
     { id: "inbox", label: "Clients", icon: "clients", count: dmUnread + channelUnread + waiting, quick: true, tabs: [{ id: "inbox", label: "Messages", count: dmUnread }, { id: "channels", label: "Channels", count: channelUnread }, { id: "clients", label: "Client List", count: waiting }] },
@@ -2412,6 +2416,7 @@ function ApApp({ state, apId }) {
           </div>
         </>
       )}
+      {page === "sectors" && <pages.SectorScope />}
       {page === "publish" && user?.mayPublish === false && <p className="tp-banner"><Icon name="lock" /> Only people the owner allows can publish trades. Ask {ap.name} to allow it under Settings, Team.</p>}
       {page === "publish" && user?.mayPublish !== false && <PublishTrade key={route.draftId || "new"} view={view} go={go} draft={view.trades.find((t) => t.id === route.draftId && t.status === "DRAFT")} />}
       {page === "active" && <ActiveTrades key={route.tab || "LIVE"} view={view} go={go} initialTab={route.tab} />}
@@ -2743,7 +2748,7 @@ function useDemoEngine(enabled, state, market, minute, system) {
 const ApScreens = React.memo(ApApp);
 const ClientScreens = React.memo(ClientApp);
 
-function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, demo, start, parts, onSignOut }) {
+function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, demo, start, parts, pages, onSignOut }) {
   const now = useMinute();
   const [watched, watch] = useState(null);
   const [toasts, setToasts] = useState([]);
@@ -2782,7 +2787,7 @@ function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, d
     seen.current = { user: user?.id, ids: new Set(own.map((n) => n.id)) };
   }, [state.notices, user?.id, toast]);
 
-  const context = useMemo(() => ({ act: doAct, toast, now, watch, isDemo, manual: !feed, backend, user, brokers, start, parts, onSignOut, demoCode: state.aps[0]?.inviteCode }), [doAct, toast, now, isDemo, feed, backend, user, brokers, start, parts, onSignOut, state.aps]);
+  const context = useMemo(() => ({ act: doAct, toast, now, watch, isDemo, manual: !feed, backend, user, brokers, start, parts, pages, onSignOut, demoCode: state.aps[0]?.inviteCode }), [doAct, toast, now, isDemo, feed, backend, user, brokers, start, parts, pages, onSignOut, state.aps]);
   return (
     <AppContext.Provider value={context}>
       <MarketContext.Provider value={market}>
@@ -2799,7 +2804,7 @@ function Desk({ app, state, user, act, system, feed, isDemo, backend, brokers, d
 const DEMO_BROKERS = ["Demo Broker A", "Demo Broker B"];
 const NO_PARTS = {};
 
-function DemoRoot({ onReset, onSignOut }) {
+function DemoRoot({ pages, onReset, onSignOut }) {
   const [boot] = useState(loadDemo);
   const [feed] = useState(() => createDemoFeed(boot?.spots));
   const [state, setState] = useState(() => boot?.state || seedState(feed));
@@ -2823,17 +2828,17 @@ function DemoRoot({ onReset, onSignOut }) {
       <b>Demo data, not real prices</b>
       <Segmented label="App" value={app} options={[["ap", <>AP<span className="opt"> app</span></>], ["client", <>Client<span className="opt"> app</span></>], ["review", "Reviewer"]]} onChange={setApp} />
       {app === "client" && <select value={clientId || ""} aria-label="Demo client" onChange={(ev) => setClientId(ev.target.value || null)}>{state.clients.map((c) => <option key={c.id} value={c.id}>{c.name.replace("Demo client", "Client")}</option>)}<option value="">New client</option></select>}
-      <span className="sp" />
+      <span className="room" />
       {full && <em>Changes can&apos;t be saved here and will be lost on refresh</em>}
       <button className="drop" onClick={() => feed.drop()} title="Test price loss"><Icon name="wifiOff" /><span className="opt">Test price loss</span></button>
       <ConfirmButton confirm="Tap again to clear" onConfirm={onReset} title="Reset"><Icon name="reset" /><span className="opt">Reset</span></ConfirmButton>
     </div>
   );
-  return <Desk app={app} state={state} user={user} act={act} system={system} feed={feed} isDemo brokers={DEMO_BROKERS} parts={NO_PARTS} demo={bar} onSignOut={onSignOut} />;
+  return <Desk app={app} state={state} user={user} act={act} system={system} feed={feed} isDemo brokers={DEMO_BROKERS} parts={NO_PARTS} pages={pages} demo={bar} onSignOut={onSignOut} />;
 }
 
 const noop = () => {};
-function LiveRoot({ app, user, backend, feed, brokers, start, parts, onSignOut }) {
+function LiveRoot({ app, user, backend, feed, brokers, start, parts, pages, onSignOut }) {
   const [state, setState] = useState(null);
   const [failed, setFailed] = useState(null); // { denied?: text }
   const [attempt, setAttempt] = useState(0);
@@ -2862,7 +2867,7 @@ function LiveRoot({ app, user, backend, feed, brokers, start, parts, onSignOut }
     );
   }
   if (!state) return <Empty icon="clock" title="Loading" />;
-  return <Desk app={app} state={state} user={user} act={act} system={noop} feed={feed} isDemo={false} backend={backend} brokers={brokers} start={start} parts={parts} onSignOut={onSignOut} />;
+  return <Desk app={app} state={state} user={user} act={act} system={noop} feed={feed} isDemo={false} backend={backend} brokers={brokers} start={start} parts={parts} pages={pages} onSignOut={onSignOut} />;
 }
 
 /** Only the demo runs a made-up market day. Set before the first render reads the clock. */
@@ -2871,7 +2876,7 @@ const useSimulatedClock = (on) => useState(() => { MARKET.simulate = on; });
 const NO_BROKERS = [];
 
 /** See the top of the file for props. Without a backend this is always the marked demo. */
-export default function TradePulsar({ app = "ap", user = null, backend = null, feed = null, brokers = NO_BROKERS, start = null, parts = NO_PARTS, onSignOut = null } = {}) {
+export default function TradePulsar({ app = "ap", user = null, backend = null, feed = null, brokers = NO_BROKERS, start = null, parts = NO_PARTS, pages = NO_PARTS, onSignOut = null } = {}) {
   const [round, setRound] = useState(0);
   useSimulatedClock(!backend);
   const reset = () => {
@@ -2882,33 +2887,35 @@ export default function TradePulsar({ app = "ap", user = null, backend = null, f
   return (
     <div className="tp-root">
       <style>{CSS}</style>
-      {backend ? <Safe key={`${app}:${user?.id}`}><LiveRoot app={app} user={user} backend={backend} feed={feed} brokers={brokers} start={start} parts={parts} onSignOut={onSignOut} /></Safe> : <Safe key={round} onRetry={reset}><DemoRoot onReset={reset} onSignOut={onSignOut} /></Safe>}
+      {backend ? <Safe key={`${app}:${user?.id}`}><LiveRoot app={app} user={user} backend={backend} feed={feed} brokers={brokers} start={start} parts={parts} pages={pages} onSignOut={onSignOut} /></Safe> : <Safe key={round} onRetry={reset}><DemoRoot pages={pages} onReset={reset} onSignOut={onSignOut} /></Safe>}
     </div>
   );
 }
 
 /* ================= 11. STYLES ================= */
 
+// The rules for plain elements (buttons, fields, ...) stop at a page of the website: that one brings its own.
+const OWN = ":where(:not(.tp-site *))";
 const CSS = `
 .tp-root{--ink:#0E1726;--ink-2:#3A4658;--ink-3:#616D80;--line:#E3E8EF;--line-2:#EEF1F6;--paper:#F4F6F9;
   --blue:#0A6CF5;--blue-ink:#0754C4;--blue-wash:#EAF2FF;--blue-100:#D6E6FF;--green:#0B8A5F;--green-wash:#E6F6EF;--red:#D93A40;--red-wash:#FDECEC;--amber:#A86503;--amber-wash:#FFF4DE;
   font-family:var(--font-dm-sans,Manrope),system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;font-size:14px;line-height:1.45;color:var(--ink);background:var(--paper);min-height:100vh;-webkit-font-smoothing:antialiased}
-.tp-root *{box-sizing:border-box} .tp-root button{font:inherit;color:inherit;cursor:pointer} .tp-root button:disabled{opacity:.45;cursor:not-allowed}
-.tp-root svg{flex-shrink:0} .tp-root :where(h1,h2,h3,p,dl,dd,ul,ol){margin:0;padding:0;list-style:none} .tp-root :where(small){font-size:12px;color:var(--ink-3);font-weight:600}
-.tp-root :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.tp-root *${OWN}{box-sizing:border-box} .tp-root button${OWN}{font:inherit;color:inherit;cursor:pointer} .tp-root button${OWN}:disabled{opacity:.45;cursor:not-allowed}
+.tp-root svg${OWN}{flex-shrink:0} .tp-root :where(h1,h2,h3,p,dl,dd,ul,ol)${OWN}{margin:0;padding:0;list-style:none} .tp-root :where(small)${OWN}{font-size:12px;color:var(--ink-3);font-weight:600}
+.tp-root ${OWN}:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 /* text fields show the focus with their own border, so there is never a second line around them */
-.tp-root :where(input:not([type=checkbox]):not([type=file]),select,textarea):focus-visible{outline:none}
-.tp-root .pos{color:var(--green)} .tp-root .neg{color:var(--red)} .tp-root .off{color:#8A95A6}
-.tp-root :where(input:not([type=checkbox]):not([type=file]),select,textarea){width:100%;height:44px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:#F8FAFC;font:inherit;font-weight:600;color:var(--ink);outline:none}
-.tp-root :where(textarea){height:auto;padding:10px 12px;resize:vertical} .tp-root :where(input,textarea)::placeholder{color:#7F8A9B;font-weight:500}
-.tp-root :where(input:not([type=checkbox]),select,textarea):focus{border-color:var(--blue);background:#fff;box-shadow:0 0 0 3px var(--blue-wash)}
-.tp-root input:disabled,.tp-root select:disabled{opacity:.6}
-.tp-root input[type=number]{-moz-appearance:textfield} .tp-root input::-webkit-inner-spin-button,.tp-root input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
-.tp-root input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--blue);flex-shrink:0}
+.tp-root :where(input:not([type=checkbox]):not([type=file]),select,textarea)${OWN}:focus-visible{outline:none}
+.tp-root .pos${OWN}{color:var(--green)} .tp-root .neg${OWN}{color:var(--red)} .tp-root .off${OWN}{color:#8A95A6}
+.tp-root :where(input:not([type=checkbox]):not([type=file]),select,textarea)${OWN}{width:100%;height:44px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:#F8FAFC;font:inherit;font-weight:600;color:var(--ink);outline:none}
+.tp-root :where(textarea)${OWN}{height:auto;padding:10px 12px;resize:vertical} .tp-root :where(input,textarea)${OWN}::placeholder{color:#7F8A9B;font-weight:500}
+.tp-root :where(input:not([type=checkbox]),select,textarea)${OWN}:focus{border-color:var(--blue);background:#fff;box-shadow:0 0 0 3px var(--blue-wash)}
+.tp-root input${OWN}:disabled,.tp-root select${OWN}:disabled{opacity:.6}
+.tp-root input[type=number]${OWN}{-moz-appearance:textfield} .tp-root input${OWN}::-webkit-inner-spin-button,.tp-root input${OWN}::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.tp-root input[type=checkbox]${OWN}{width:18px;height:18px;margin:0;accent-color:var(--blue);flex-shrink:0}
 
 /* demo bar */
 .tp-demo{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 20px;background:#101B33;color:#fff;font-size:12.5px;font-weight:700}
-.tp-demo .sp{flex:1} .tp-demo em{color:#FFC46B;font-style:normal} .tp-demo svg{font-size:14px} .tp-demo>button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid rgba(255,255,255,.25);border-radius:8px;background:none}
+.tp-demo .room{flex:1} .tp-demo em{color:#FFC46B;font-style:normal} .tp-demo svg{font-size:14px} .tp-demo>button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid rgba(255,255,255,.25);border-radius:8px;background:none}
 .tp-root .tp-demo .tp-btn{min-height:30px;padding:0 10px;color:#fff;background:none;border-color:rgba(255,255,255,.25);font-size:12.5px} 
 .tp-demo .tp-seg{background:rgba(255,255,255,.12);padding:3px} .tp-demo .tp-seg button{height:26px;padding:0 10px;color:#C9D4E8} .tp-demo .tp-seg button.on{color:var(--ink)}
 .tp-root .tp-demo select{width:auto;height:32px;font-size:12.5px}
@@ -2925,7 +2932,8 @@ const CSS = `
 .tp-brand b{display:block;font-size:16px;font-weight:800;letter-spacing:-.02em}
 .tp-demo+.tp-shell .tp-side-nav{min-height:calc(100vh - 48px)}
 .tp-me{display:flex;align-items:center;gap:10px;margin-top:auto;padding:14px 6px 0;border-top:1px solid var(--line-2)} .tp-me b{display:block;font-weight:800} .tp-me .tp-av{width:36px;height:36px;font-size:12px}
-.tp-main{min-width:0;padding:20px 24px 28px;display:flex;flex-direction:column;gap:16px} .tp-main.solo{max-width:900px;margin:0 auto}
+.tp-main{min-width:0;padding:20px 24px 28px;display:flex;flex-direction:column;gap:16px} .tp-root .tp-main.site{padding:0;gap:0} .tp-main.site .tp-head{padding:16px 24px 12px}
+.tp-site{border-top:1px solid var(--line)} .tp-main.solo{max-width:900px;margin:0 auto}
 .tp-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px} .tp-head h1{font-size:24px;font-weight:800;letter-spacing:-.025em} .tp-head>div{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .tp-pill{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:99px;font-size:12.5px;font-weight:700;background:#fff;border:1px solid var(--line);color:var(--ink-2);white-space:nowrap}
 .tp-pill.on{color:var(--green);background:var(--green-wash);border-color:#BFE8D6} .tp-pill.wait{color:var(--amber);background:var(--amber-wash);border-color:#F6DDA8} .tp-pill.off{color:var(--red);background:var(--red-wash);border-color:#F6C9CB} .tp-pill.demo{color:var(--blue-ink);background:var(--blue-wash);border:1px dashed #9EC3FF}
@@ -3055,7 +3063,7 @@ const CSS = `
 @media (max-width:1180px){.tp-tiles{grid-template-columns:1fr 1fr} .tp-cols,.tp-cols.even{grid-template-columns:minmax(0,1fr)}
   .tp-publish{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto 1fr} .tp-publish>:nth-child(2){grid-column:2;grid-row:1/span 2} .tp-publish>:nth-child(3){grid-column:1;grid-row:2}}
 @media (max-width:920px){
-  .tp-shell{grid-template-columns:minmax(0,1fr)} .tp-main{padding:14px 14px 84px}
+  .tp-shell{grid-template-columns:minmax(0,1fr)} .tp-main{padding:14px 14px 84px} .tp-root .tp-main.site{padding-bottom:calc(63px + env(safe-area-inset-bottom))} .tp-root .tp-shell[data-typing] .tp-main.site{padding-bottom:0} .tp-main.site .tp-head{padding:14px 14px 10px}
   .tp-side-nav{position:fixed;inset:0 auto 0 0;width:270px;max-height:none;min-height:0;transform:translateX(-102%);visibility:hidden;transition:transform .22s,visibility .22s;z-index:55} .menu .tp-side-nav{transform:none;visibility:visible} .menu .tp-scrim{display:block;position:fixed;inset:0;background:rgba(14,23,38,.5);z-index:50}
   .tp-shell[data-typing] .tp-main{padding-bottom:14px} .tp-shell[data-typing] .tp-bottom-nav,.tp-shell[data-typing] .tp-tabs{display:none!important}
   .tp-tabs{margin:-4px -14px 0;padding:0 6px} .tp-tabs button{flex:1;padding:0 6px}
@@ -3064,9 +3072,9 @@ const CSS = `
   .tp-chat{grid-template-columns:minmax(0,1fr)} .tp-chat aside{border-right:0} .tp-chat.open aside,.tp-chat:not(.open) .tp-thread{display:none} .tp-chat:not(.single) .tp-thread .back{display:grid}
 }
 @media (max-width:560px){
-  .tp-head{position:relative} .tp-head h1{font-size:20px;width:100%;padding-right:50px} .tp-bell{position:absolute;top:-5px;right:0}
+  .tp-head{position:relative} .tp-head h1{font-size:20px;width:100%;padding-right:50px} .tp-bell{position:absolute;top:-5px;right:0} .tp-main.site .tp-bell{top:9px;right:14px}
   .tp-tiles{gap:10px} .tp-tile{padding:13px} .tp-tile .vis{display:none} .tp-tile .val{font-size:21px} .tp-tile .note{white-space:normal}
-  .tp-demo{padding:8px 14px;gap:8px} .tp-demo .sp{display:none} .tp-root .tp-demo select{flex:1 1 0;width:0;min-width:70px;padding:0 6px} .tp-demo .tp-seg button{padding:0 10px} .tp-demo .drop{display:none!important} .tp-demo .tp-btn{margin-left:auto} .tp-demo em{order:9;flex:1 1 100%} .tp-card{padding:15px}
+  .tp-demo{padding:8px 14px;gap:8px} .tp-demo .room{display:none} .tp-root .tp-demo select{flex:1 1 0;width:0;min-width:70px;padding:0 6px} .tp-demo .tp-seg button{padding:0 10px} .tp-demo .drop{display:none!important} .tp-demo .tp-btn{margin-left:auto} .tp-demo em{order:9;flex:1 1 100%} .tp-card{padding:15px}
   .tp-publish{grid-template-columns:minmax(0,1fr);grid-template-rows:none} .tp-publish>:nth-child(n){grid-column:1;grid-row:auto}
   .tp-rows button{grid-template-columns:auto minmax(0,1fr) auto;gap:3px 12px} .tp-rows .tp-av{grid-row:1/span 3;align-self:start} .tp-rows .tx,.tp-rows .rt{display:contents} .tp-rows .tx b{grid-area:1/2} .tp-rows .rt b{grid-area:1/3;text-align:right} .tp-rows .tx small{grid-area:2/2/3/4} .tp-rows .st{grid-area:3/2;flex-wrap:wrap;gap:4px 8px;padding-top:3px} .tp-rows .rt small{grid-area:3/3;align-self:center;text-align:right} .tp-chat{padding:0} .tp-details>div{grid-template-columns:1fr;gap:2px} .tp-timeline li{grid-template-columns:1fr;gap:1px} .tp-table .opt{display:none} .tp-table-wrap{margin:0 -9px} .tp-table td,.tp-table th{padding:9px 3px} .tp-table .tp-co{gap:7px} .tp-table .tp-av{width:24px;height:24px;border-radius:7px}
   .tp-bar .tp-search{flex:1 1 100%} .tp-thread>header{padding:10px 12px;gap:8px} .tp-thread .tp-icons{gap:3px} .tp-thread .tp-icons button{width:34px} .tp-actions .tp-btn{flex:1 1 auto} .tp-callout{flex-wrap:wrap}
@@ -3074,6 +3082,6 @@ const CSS = `
 }
 @media (max-width:350px){.tp-row.three{grid-template-columns:1fr 1fr}}
 /* iPhones zoom the page when a smaller field is tapped */
-@media (max-width:1024px) and (pointer:coarse){.tp-root :where(input,select,textarea){font-size:16px!important}}
-@media (prefers-reduced-motion:reduce){.tp-root *{animation:none!important;transition:none!important}}
+@media (max-width:1024px) and (pointer:coarse){.tp-root :where(input,select,textarea)${OWN}{font-size:16px!important}}
+@media (prefers-reduced-motion:reduce){.tp-root *${OWN}{animation:none!important;transition:none!important}}
 `;

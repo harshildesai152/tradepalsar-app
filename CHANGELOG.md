@@ -2,6 +2,13 @@
 
 ## 0.4.0 (in progress), one working app on the existing database, not deployed
 
+### Sector Scope & Stocks, the first page with real data
+- **The website's page "Sector Scope & Stocks" is in the AP app, right below Overview.** It is the website's own page and it asks the same server, with the login of the app: the same sectors, stocks, numbers and logos, live every few seconds during market hours. After the market closes it shows the last session and says so.
+- When the server sleeps or the internet is gone, the last data stays with a line that says so, and the page goes on by itself. It never shows sample numbers.
+- "Export" copies the list for Excel or Google Sheets. On a tablet, the chart buttons of a stock open its page of the website in the browser.
+- **33 stock logos from the website:** 28 stocks that had letters, and the right pictures for BIOCON, BRITANNIA, HAL, PATANJALI and PNB. They show on every page.
+- All other pages still show demo data. How it works and how to add another page of the website: `apps/mobile/README.md`.
+
 ### A shorter menu
 - **Related pages are tabs of one page.** AP: Trades (Active, History, Analytics), Clients (Messages, Channels, Client List) and Settings (Workspace, Compliance), so 12 entries became 6. Client: Trades (Live, History), Chats (Channels, Personal Chat) and Account (My Account, My AP), so 9 became 5.
 - Notifications open from the bell, which is on every page. Every old page is still there, and links and notifications lead to the right tab.

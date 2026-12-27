@@ -1,6 +1,9 @@
 """Make the app's stock logos from those of the Trade Pulsar website (run in apps/web):
   python3 scripts/make_logos.py ../../../tradepalsar/apps/frontend/public/logos
-One file per symbol: public/logos/<SYMBOL>.webp. Wide white margins are cut off, so a logo can still be read at 40 px."""
+Two files per symbol:
+- public/logos/<SYMBOL>.webp for the app's own screens. Wide white margins are cut off, so a logo can still be read at 40 px.
+- ../mobile/apk/web/site/logos/<SYMBOL>.webp for the website's pages inside the app: the whole picture, as on the website.
+  Those pages show it in a circle, which would cut off the corners of a trimmed one."""
 import sys
 from pathlib import Path
 
@@ -9,6 +12,7 @@ from PIL import Image, ImageChops
 SIZE = 128  # 40 px on the sharpest phones
 FILL = 0.86  # how much of its tile a logo on white takes up
 out = Path("public/logos")
+site, SITE_SIZE = Path("../mobile/apk/web/site/logos"), 96  # 24 px there
 
 
 def ink(img: Image.Image, below: int):
@@ -34,7 +38,10 @@ def trim(img: Image.Image) -> Image.Image:
 
 
 out.mkdir(parents=True, exist_ok=True)
+site.mkdir(parents=True, exist_ok=True)
 files = sorted(Path(sys.argv[1]).glob("*.png"))
 for f in files:
-    trim(Image.open(f).convert("RGB")).resize((SIZE, SIZE), Image.LANCZOS).save(out / f"{f.stem}.webp", quality=86, method=6)
-print(f"{len(files)} logos in {out}")
+    img = Image.open(f).convert("RGB")
+    trim(img).resize((SIZE, SIZE), Image.LANCZOS).save(out / f"{f.stem}.webp", quality=86, method=6)
+    img.resize((SITE_SIZE, SITE_SIZE), Image.LANCZOS).save(site / f"{f.stem}.webp", quality=86, method=6)
+print(f"{len(files)} logos in {out} and in {site}")

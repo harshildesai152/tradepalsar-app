@@ -69,6 +69,8 @@ public class MainActivity extends Activity {
             String path = url.getPath();
             boolean ours = "https".equals(scheme) && host.equals(url.getHost()) && path != null;
             if (ours && path.startsWith("/api/")) return null; // the backend answers
+            // The website's pages ask for a stock's logo as /logos/NAME.png. The app has the same pictures, smaller, as .webp.
+            if (ours && path.startsWith("/logos/") && path.endsWith(".png")) path = PAGES + "site-" + path.substring(1, path.length() - 3) + "webp";
             if (ours && path.startsWith(PAGES)) {
                 try {
                     String type = typeOf(path);
@@ -93,7 +95,15 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, String url) {
-            return !url.startsWith("https://" + host + PAGES); // the app has no links to other places
+            if (url.startsWith("https://" + host + PAGES)) return false;
+            if (url.startsWith(getString(R.string.website))) { // the only other place that the app has links to
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                } catch (ActivityNotFoundException noBrowser) {
+                    // nothing on this phone can open it
+                }
+            }
+            return true;
         }
     }
 

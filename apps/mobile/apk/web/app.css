@@ -1,5 +1,45 @@
 @font-face{font-family:Manrope;font-weight:200 800;src:url(latin-ext.woff2) format("woff2");unicode-range:U+0100-02BA,U+1E00-1E9F,U+20A0-20C0,U+2113}
 @font-face{font-family:Manrope;font-weight:200 800;src:url(latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+/* ---- pages of the website (web/site), shown inside .tp-site ---- */
+/* their typefaces: part of the app, so that they show without Google */
+@font-face{font-family:Inter;font-weight:100 900;src:url(inter.woff2) format("woff2")}
+@font-face{font-family:Sora;font-weight:100 800;src:url(sora.woff2) format("woff2")}
+@font-face{font-family:"JetBrains Mono";font-weight:100 800;src:url(jetbrains-mono.woff2) format("woff2")}
+@font-face{font-family:"Archivo Narrow";font-weight:400 700;src:url(archivo-narrow.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-weight:400;src:url(plex-400.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-weight:500;src:url(plex-500.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-weight:600;src:url(plex-600.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-weight:700;src:url(plex-700.woff2) format("woff2")}
+/* The general styles of the website that reach into "Sector Scope & Stocks" there (its public/style.css), copied with the same
+   strength, so that the page looks the same here. */
+.tp-site{--surface:#fff;--surface2:#F5F7FA;--muted:#556074;--accent:#3B4BDB;--line2:#E7EBF1}
+:where(.tp-site) button,:where(.tp-site) select,:where(.tp-site) input{font:inherit;color:inherit}
+:where(.tp-site) button{cursor:pointer;align-items:normal} /* normal: phones with a browser part of 2024 squeezed the sector cards */
+:where(.tp-site) :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+:where(.tp-site) .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);background:var(--surface2);font-size:12px;color:var(--muted);white-space:nowrap}
+:where(.tp-site) .btn{border:1px solid var(--line);background:var(--surface2);padding:6px 12px;border-radius:8px;font-weight:500}
+:where(.tp-site) .btn:disabled{opacity:.45;cursor:not-allowed}
+:where(.tp-site) .seg{display:inline-flex;padding:2px;border:1px solid var(--line);border-radius:8px;background:var(--surface2)}
+:where(.tp-site) .seg button{border:0;background:transparent;padding:4px 10px;border-radius:6px;color:var(--muted);font-weight:500;font-size:12px}
+:where(.tp-site) .seg button[aria-pressed="true"]{background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+:where(.tp-site) .top{display:flex;align-items:center;gap:18px;padding:10px 20px;flex-wrap:wrap}
+:where(.tp-site) .rk{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--surface2);border:1px solid var(--line);color:var(--muted)}
+:where(.tp-site) .strip{display:flex;height:10px;border-radius:6px;overflow:hidden;margin-top:16px;background:var(--line2);gap:1px}
+:where(.tp-site) .strip span{flex:1;cursor:pointer}
+:where(.tp-site) .foot{grid-column:span 12;color:var(--muted);font-size:12px;padding:6px 2px 0}
+/* a stock's logo, see site/components/ui/StockLogo.jsx */
+:where(.site-logo){flex-shrink:0;border-radius:50%;background:#fff;object-fit:contain;box-shadow:0 1px 3px #0000001a,0 1px 2px -1px #0000001a}
+:where(div.site-logo){display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800}
+:where(.site-logo.xs){width:16px;height:16px;font-size:8px} :where(.site-logo.sm){width:20px;height:20px;font-size:9px}
+:where(.site-logo.md){width:24px;height:24px;font-size:10px} :where(.site-logo.lg){width:32px;height:32px;font-size:12px}
+/* the app's own part around it */
+.tp-root:has(.tp-site) .tp-demo>b{display:none} /* "Demo data, not real prices": not true here */
+.tp-site .site-note{margin:12px 14px 0;padding:8px 12px;border:1px solid var(--line);border-radius:14px;background:#fff;color:#5A6676;font:700 11px/1.5 Inter,sans-serif;letter-spacing:.05em;text-transform:uppercase}
+.tp-site .site-note.warn{border-color:#F2C879;background:#FFF7E8;color:#8A5A00;letter-spacing:0;text-transform:none}
+.tp-site .sx{min-height:0}
+.tp-site .sx-brand{display:none} /* the app shows the page's name above it */
+@media (max-width:920px){.tp-site .sx .sx-top{bottom:78px}} /* above the menu, as on the website */
+
 html,body{margin:0;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
 /* The app replaces this text when it starts. Only a very old browser part of Android cannot run it: then the text appears instead of an empty page. */
 .old{margin:0;padding:38vh 28px 0;color:#3A4658;font:500 16px/1.5 sans-serif;text-align:center;visibility:hidden;animation:old 1ms 10s forwards}

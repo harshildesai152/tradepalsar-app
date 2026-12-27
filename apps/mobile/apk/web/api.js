@@ -10,12 +10,14 @@ const KEPT = "tradepulsar:signed-in"; // only says that a session may exist; the
 const LEAVING = "tradepulsar:sign-out"; // signed out on this phone, but the server has not heard of it: the cookie is still here
 const WAKING = [502, 503, 504]; // Render's answers while a sleeping server starts, which takes about a minute
 const PATIENCE = 100000;
+const ONE_TRY = 60000; // for a page that asks again by itself
 
 let token = null;
 let checkedAt = 0;
 let refreshing = null;
 let leaving = null;
 let ended = () => {};
+let restUntil = 0; // "too many requests": the server asked for a pause
 
 export class ApiError extends Error {
   constructor(message, status = 0) {
@@ -33,9 +35,9 @@ function explain(status, detail) {
   return "The server had a problem. Please try again.";
 }
 
-async function send(method, path, body, auth) {
-  const mayRepeat = method === "GET" || path.startsWith("/api/auth/"); // anything else could be saved twice
-  const until = Date.now() + PATIENCE;
+async function send(method, path, body, auth, once = false) {
+  const mayRepeat = !once && (method === "GET" || path.startsWith("/api/auth/")); // anything else could be saved twice
+  const until = Date.now() + (once ? ONE_TRY : PATIENCE);
   for (let tries = 1; ; tries += 1) {
     if (navigator.onLine === false) throw new ApiError("No internet connection.");
     let res = null;
@@ -46,17 +48,20 @@ async function send(method, path, body, auth) {
         method,
         headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(auth && token ? { Authorization: `Bearer ${token}` } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
-        cache: "no-store",
+        cache: once ? "no-cache" : "no-store", // no-cache: the server only says "unchanged" when it is
         signal: stop.signal,
       });
       if (!WAKING.includes(res.status)) {
         const data = await res.json().catch(() => null);
+        if (once && res.status === 429) restUntil = Date.now() + Math.min(60, Number(res.headers.get("Retry-After")) || 5) * 1000;
         if (!res.ok) throw new ApiError(explain(res.status, data?.detail), res.status);
         return data;
       }
+      if (once) throw new ApiError("The server did not answer.", res.status);
       if (!mayRepeat) throw new ApiError("The server did not answer. Check whether it was saved before you try again.", res.status);
     } catch (e) {
       if (e instanceof ApiError) throw e;
+      if (once) throw new ApiError("Can't reach the server.");
       if (!mayRepeat) throw new ApiError("The connection was lost. Check whether it was saved before you try again.");
       if (!res && tries >= 3 && Date.now() < until) throw new ApiError("Can't reach the server. Check your internet and try again.");
     } finally {
@@ -146,18 +151,23 @@ export function onEnd(fn) {
   return () => document.removeEventListener("visibilitychange", look);
 }
 
-async function call(method, path, body) {
+async function call(method, path, body, once) {
   try {
-    return await send(method, path, body, true);
+    return await send(method, path, body, true, once);
   } catch (e) {
     if (e.status !== 401) throw e;
     await refresh(); // the access token lives 15 minutes
-    return send(method, path, body, true);
+    return send(method, path, body, true, once);
   }
 }
 
 export const api = {
   get: (path) => call("GET", path),
+  /** For a page that asks again by itself every few seconds: one try each time, and a pause when the server wants one. */
+  poll: async (path) => {
+    if (restUntil > Date.now()) await wait(restUntil - Date.now());
+    return call("GET", path, undefined, true);
+  },
   post: (path, body = {}) => call("POST", path, body),
   put: (path, body = {}) => call("PUT", path, body),
   patch: (path, body = {}) => call("PATCH", path, body),
