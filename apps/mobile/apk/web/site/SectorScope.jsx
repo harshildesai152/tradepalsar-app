@@ -4,12 +4,13 @@ import { isMarketOpenIST, pollInterval, setMarketHolidays } from "@/lib/market";
 import { toPageData, withLive } from "@/lib/sectorFlux";
 import { copyText, useApp } from "../../../../web/src/components/desk/TradePulsar.jsx";
 import { api } from "../api.js";
+import { modern } from "./modern.jsx";
 
 /* "Sector Scope & Stocks" of the Trade Pulsar website, inside the app. The page and its helpers are the website's own files,
    unchanged (see apps/mobile/README.md). This file does what the website's pages/SectorScopeStructureDashboard.js does around them, with the
    same two addresses of the same server at the same pace, so the numbers are the website's numbers. Only the website's menu is left out. */
 
-const WEBSITE = "https://tradepalsar-theta.vercel.app"; // also in res/values/app.xml: only this address may open the phone's browser
+const WEBSITE = "https://tradepalsar-theta.vercel.app"; // its pages open in the phone's browser, see MainActivity
 
 const LIVE_MS = 3000;          // live prices: one small request every 3 s while the page is open in market hours
 const LIVE_KEEP_MS = 20000;    // live requests failing for this long: stop showing the last live prices as current
@@ -170,10 +171,4 @@ function Page() {
   );
 }
 
-// The page's colours need a browser part of Android from 2024 or later. An older one would show it without colours.
-const ready = () => typeof CSS !== "undefined" && CSS.supports("color", "light-dark(red, blue)");
-
-export default function SectorScope() {
-  if (ready()) return <Page />;
-  return <p className="site-note warn">This page needs a newer &quot;Android System WebView&quot;. Update it and &quot;Google Chrome&quot; in the Play Store, then open the app again. Android 7 can&apos;t show this page.</p>;
-}
+export default modern("light-dark(red, blue)", Page); // 2024 or later

@@ -30,12 +30,13 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
 function explain(status, detail) {
   if (typeof detail === "string" && detail) return detail;
+  if (typeof detail?.message === "string") return detail.message;
   if (status === 422) return "Check what you typed and try again.";
   if (status === 429) return "Too many tries. Wait a minute and try again.";
   return "The server had a problem. Please try again.";
 }
 
-async function send(method, path, body, auth, once = false) {
+async function send(method, path, body, auth, once = false, blob = false) {
   const mayRepeat = !once && (method === "GET" || path.startsWith("/api/auth/")); // anything else could be saved twice
   const until = Date.now() + (once ? ONE_TRY : PATIENCE);
   for (let tries = 1; ; tries += 1) {
@@ -46,13 +47,13 @@ async function send(method, path, body, auth, once = false) {
     try {
       res = await fetch(path, {
         method,
-        headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(auth && token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: { ...(body === undefined || body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...(auth && token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
         cache: once ? "no-cache" : "no-store", // no-cache: the server only says "unchanged" when it is
         signal: stop.signal,
       });
       if (!WAKING.includes(res.status)) {
-        const data = await res.json().catch(() => null);
+        const data = blob && res.ok ? await res.blob() : await res.json().catch(() => null);
         if (once && res.status === 429) restUntil = Date.now() + Math.min(60, Number(res.headers.get("Retry-After")) || 5) * 1000;
         if (!res.ok) throw new ApiError(explain(res.status, data?.detail), res.status);
         return data;
@@ -151,17 +152,21 @@ export function onEnd(fn) {
   return () => document.removeEventListener("visibilitychange", look);
 }
 
-async function call(method, path, body, once) {
+async function call(method, path, body, once, blob) {
   try {
-    return await send(method, path, body, true, once);
+    return await send(method, path, body, true, once, blob);
   } catch (e) {
     if (e.status !== 401) throw e;
     await refresh(); // the access token lives 15 minutes
-    return send(method, path, body, true, once);
+    return send(method, path, body, true, once, blob);
   }
 }
 
+export const accessToken = () => token;
+
 export const api = {
+  /** Any request: `body` can be a form with files, and with `blob` the answer is a file. */
+  request: (method, path, body, blob) => call(method, path, body, false, blob),
   get: (path) => call("GET", path),
   /** For a page that asks again by itself every few seconds: one try each time, and a pause when the server wants one. */
   poll: async (path) => {

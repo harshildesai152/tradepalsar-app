@@ -4438,16 +4438,18 @@ function BackTop({ pageRef, cardsRef, scopeRef, originRef }) {
 /* ------------------------------ shell: theme, fonts, loading / error / empty ------------------------------ */
 
 export default function SectorFlux({ data, stocks, performance, benchmark, loading = false, error = null, onRetry, marketClosed = false, feed = null, replayMs = 1000, currency = "₹",
-  onStockAction, onViewAll, onBulkAction, loadFonts = true, defaultSkin = "auto", leading = null }) {
-  /* the viewer's own choice wins; without one, the host app's theme (defaultSkin) */
-  const [skin, setSkinState] = useState(() => {
+  onStockAction, onViewAll, onBulkAction, loadFonts = true, defaultSkin = "auto", theme = null, onThemeChange, leading = null }) {
+  /* a host with a theme of its own decides (theme + onThemeChange), so its switch and the one here agree.
+     Otherwise the viewer's own choice wins; without one, defaultSkin */
+  const [ownSkin, setSkinState] = useState(() => {
     const p = loadPrefs();
     if (p.skin === "light" || p.skin === "dark") return p.skin;
     // an earlier build also stored "auto"; settle it from the OS once, then it is an explicit choice
     if (p.skin === "auto" && typeof window !== "undefined" && window.matchMedia) return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     return defaultSkin;
   });
-  const setSkin = (k) => { setSkinState(k); savePrefs({ ...loadPrefs(), skin: k }); };
+  const skin = theme || ownSkin;
+  const setSkin = (k) => { if (theme) onThemeChange?.(k); else { setSkinState(k); savePrefs({ ...loadPrefs(), skin: k }); } };
   useEffect(() => {
     if (!loadFonts || typeof document === "undefined" || document.getElementById("sx-fonts")) return;
     const l = document.createElement("link");

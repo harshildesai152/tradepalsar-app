@@ -10,30 +10,14 @@
 @font-face{font-family:"IBM Plex Mono";font-weight:500;src:url(plex-500.woff2) format("woff2")}
 @font-face{font-family:"IBM Plex Mono";font-weight:600;src:url(plex-600.woff2) format("woff2")}
 @font-face{font-family:"IBM Plex Mono";font-weight:700;src:url(plex-700.woff2) format("woff2")}
-/* The general styles of the website that reach into "Sector Scope & Stocks" there (its public/style.css), copied with the same
-   strength, so that the page looks the same here. */
-.tp-site{--surface:#fff;--surface2:#F5F7FA;--muted:#556074;--accent:#3B4BDB;--line2:#E7EBF1}
-:where(.tp-site) button,:where(.tp-site) select,:where(.tp-site) input{font:inherit;color:inherit}
-:where(.tp-site) button{cursor:pointer;align-items:normal} /* normal: phones with a browser part of 2024 squeezed the sector cards */
-:where(.tp-site) :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
-:where(.tp-site) .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);background:var(--surface2);font-size:12px;color:var(--muted);white-space:nowrap}
-:where(.tp-site) .btn{border:1px solid var(--line);background:var(--surface2);padding:6px 12px;border-radius:8px;font-weight:500}
-:where(.tp-site) .btn:disabled{opacity:.45;cursor:not-allowed}
-:where(.tp-site) .seg{display:inline-flex;padding:2px;border:1px solid var(--line);border-radius:8px;background:var(--surface2)}
-:where(.tp-site) .seg button{border:0;background:transparent;padding:4px 10px;border-radius:6px;color:var(--muted);font-weight:500;font-size:12px}
-:where(.tp-site) .seg button[aria-pressed="true"]{background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
-:where(.tp-site) .top{display:flex;align-items:center;gap:18px;padding:10px 20px;flex-wrap:wrap}
-:where(.tp-site) .rk{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--surface2);border:1px solid var(--line);color:var(--muted)}
-:where(.tp-site) .strip{display:flex;height:10px;border-radius:6px;overflow:hidden;margin-top:16px;background:var(--line2);gap:1px}
-:where(.tp-site) .strip span{flex:1;cursor:pointer}
-:where(.tp-site) .foot{grid-column:span 12;color:var(--muted);font-size:12px;padding:6px 2px 0}
-/* a stock's logo, see site/components/ui/StockLogo.jsx */
-:where(.site-logo){flex-shrink:0;border-radius:50%;background:#fff;object-fit:contain;box-shadow:0 1px 3px #0000001a,0 1px 2px -1px #0000001a}
-:where(div.site-logo){display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800}
-:where(.site-logo.xs){width:16px;height:16px;font-size:8px} :where(.site-logo.sm){width:20px;height:20px;font-size:9px}
-:where(.site-logo.md){width:24px;height:24px;font-size:10px} :where(.site-logo.lg){width:32px;height:32px;font-size:12px}
+@font-face{font-family:"DM Sans";font-weight:400;src:url(dm-sans-400.woff2) format("woff2")}
+@font-face{font-family:"DM Sans";font-weight:500;src:url(dm-sans-500.woff2) format("woff2")}
+@font-face{font-family:"DM Sans";font-weight:600;src:url(dm-sans-600.woff2) format("woff2")}
+/* Their general styles are in site.css, see site-css.mjs. The website gives its typefaces these names: */
+.tp-site{--font-sora:Sora;--font-dm-sans:"DM Sans";--font-manrope:Manrope;--font-jbmono:"JetBrains Mono"}
 /* the app's own part around it */
 .tp-root:has(.tp-site) .tp-demo>b{display:none} /* "Demo data, not real prices": not true here */
+.tp-root:has(.tp-site) .tp-toasts .info{display:none} /* news of the demo trades ("Target 1 hit"): it would look like news of the real page. The bell keeps it. */
 .tp-site .site-note{margin:12px 14px 0;padding:8px 12px;border:1px solid var(--line);border-radius:14px;background:#fff;color:#5A6676;font:700 11px/1.5 Inter,sans-serif;letter-spacing:.05em;text-transform:uppercase}
 .tp-site .site-note.warn{border-color:#F2C879;background:#FFF7E8;color:#8A5A00;letter-spacing:0;text-transform:none}
 .tp-site .sx{min-height:0}
@@ -57,6 +41,57 @@
 .tp-site .t-chart svg{overflow:visible} /* the first name under the bars of "What built the move" */
 .tp-site .sx-brand{display:none} /* the app shows the page's name above it */
 @media (max-width:920px){.tp-site .sx .sx-top{bottom:78px}} /* above the menu, as on the website */
+
+/* Watchlist, Journal, News. On the website each is as high as the screen and scrolls inside; here they scroll with the window like every page. */
+.tp-site{position:relative}
+.tp-site .h-screen,.tp-site .h-screen>main,.tp-site .h-screen>main>.overflow-auto{height:auto;overflow:visible;min-width:0}
+.site-refresh{position:absolute;top:-51px;right:72px;display:grid;place-items:center;width:38px;height:38px;padding:0;border:1px solid var(--line);border-radius:12px;background:#fff}
+@media (max-width:920px){.site-refresh{top:-49px;right:62px}} @media (max-width:560px){.site-refresh{top:-55px}} /* next to the bell */
+.site-refresh[data-busy] svg{animation:spin 1s linear infinite}
+.tp-site:has(.site-watch,.site-news){min-height:calc(100vh - 175px);background:var(--color-background)}
+/* Watchlist without its lists: while they load, no message; when they did not come, no empty table that looks like an empty list */
+.site-watch.none:has(.animate-spin) .site-note,.site-watch.none:not(:has(.animate-spin)) main>.flex{display:none}
+/* Watchlist: what the website shows only under a mouse (the options of a list, the cross that removes a stock) is always there for a finger */
+@media (hover:none){
+  .site-watch button[aria-haspopup="menu"],.site-watch .grid button[aria-label^="Remove"]{opacity:1}
+  .site-watch button[aria-haspopup="menu"]{width:24px;height:24px;top:-6px;right:-8px} .site-watch button[aria-haspopup="menu"]:after{content:"";position:absolute;inset:-9px -9px 0 0}
+  .site-watch td button[aria-label^="Remove"]{color:var(--color-muted-foreground);padding:8px} .site-watch td:first-child span{color:var(--color-muted-foreground);font-size:18px}
+}
+.site-watch tr[draggable] td:first-child{touch-action:none}
+.site-watch [data-wl-menu]>.absolute{margin-left:var(--shift,0)} /* stays on the screen, see Watchlist.jsx */
+@media (max-width:639px){
+  .site-watch main>div>div:first-child>div:last-child{align-self:stretch;flex-wrap:wrap;justify-content:space-between}
+  .site-watch main>div>div:first-child>div:last-child>div:last-child{flex:1 0 100%} .site-watch .w-56{flex:1;width:auto} .site-watch .w-56>.absolute{left:0;right:auto;width:calc(100vw - 32px)}
+  /* the name, the sector and the price side by side without moving the table */
+  .site-watch table{min-width:100%} .site-watch :is(th,td){width:auto;padding-left:3px;padding-right:3px} .site-watch :is(th,td):first-child{width:26px;padding-left:8px}
+  .site-watch td:nth-child(3)>span{width:max-content;max-width:none;padding-right:5px;font-size:8px;letter-spacing:0} .site-watch td:nth-child(4) div>:last-child{font-size:9px}
+  .site-watch td:is(:nth-child(2),:nth-child(4))>div{width:max-content;margin-left:auto} .site-watch td:nth-child(2)>div{margin-left:0}
+  .site-watch td:nth-child(2) .gap-3{gap:6px} .site-watch td:nth-child(2) .w-8{width:22px;height:22px} .site-watch td .text-sm{font-size:12.5px} .site-watch td .flex-col span{white-space:nowrap}
+}
+@media (max-width:389px){
+  .site-watch main>div{padding-left:9px;padding-right:9px} .site-watch .w-56>.absolute{width:calc(100vw - 18px)} .site-watch :is(th,td):first-child{width:22px;padding-left:5px}
+  .site-watch td:nth-child(2) .gap-3{gap:5px} .site-watch td .text-sm{font-size:12px} .site-watch :is(th,td):nth-child(4){padding-left:0}
+}
+@media (max-width:350px){.site-watch td:nth-child(3) .truncate{display:none}}
+/* News, the calendars on a phone: the day, the company and the event side by side; the rest of the table by moving it */
+@media (max-width:639px){
+  .site-news table{min-width:660px} .site-news td p{font-size:13px} .site-news td p+*{font-size:11px} .site-news table:has(td[colspan]){min-width:100%} .site-news table:has(td[colspan]) th:nth-child(n+4){display:none}
+  .site-news :is(th,td){width:auto;padding-left:8px;padding-right:8px} .site-news th:first-child{width:76px} .site-news td[rowspan]{white-space:normal;font-size:12.5px;vertical-align:top}
+}
+/* Journal, "New trade" on a phone: the form fits, and each leg takes some lines instead of a table that has to be moved sideways */
+.tjr [role=dialog] section,.tjr [aria-label="Backup and import"] div{min-width:0} .tjr [aria-label="Screenshot"] img{max-width:100%!important}
+@media (max-width:640px){
+  .tjr [role=dialog] section div:has(>[role=row]){min-width:0!important;grid-template-columns:minmax(0,1fr)} .tjr [role=dialog] section [role=row]:has(>span){display:none!important}
+  .tjr [role=dialog] section [role=row]{display:flex!important;flex-wrap:wrap;gap:8px!important;padding-bottom:12px;border-bottom:1px solid var(--line)}
+  .tjr [role=dialog] section [role=row]>button:nth-child(2){flex:1 0 60px} .tjr [role=dialog] section [role=row]>[type=datetime-local]{flex:99 0 196px;width:0;min-width:0}
+  .tjr [role=dialog] section [role=row]:before{box-sizing:border-box;content:"Quantity\A Price\A Fee";order:1;flex:0 0 100%;height:16px;margin-bottom:-4px;padding-left:12px;columns:3;column-gap:8px;column-fill:auto;white-space:pre;color:var(--muted);font-size:12px;line-height:16px}
+  .tjr [role=dialog] section [role=row]>[type=number]{order:2;flex:1 0 0;width:0;min-width:0;padding:0 8px 0 12px!important}
+  .tjr [role=dialog] section [aria-label="Symbols you have traded"]{left:auto!important;width:244px}
+}
+/* Journal, "Performance by market hour" on a phone: the hours need room to be read, so the chart and the table can be moved sideways */
+@media (max-width:640px){.tjr .g-hr>div{overflow-x:auto} .tjr .g-hr>div>[style*="position: relative"]{min-width:560px}}
+/* Journal: "Saving…" and "Not saved" next to the page's name, so that the three buttons keep their place */
+@media (max-width:640px){.tp-site .tjr .tj-actions .btn{white-space:nowrap;gap:7px} .tp-site .tjr .tj-actions [role=status]{position:absolute;top:-45px;right:64px}}
 
 html,body{margin:0;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
 /* The app replaces this text when it starts. Only a very old browser part of Android cannot run it: then the text appears instead of an empty page. */

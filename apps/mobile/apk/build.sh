@@ -16,10 +16,12 @@ fonts=node_modules/@fontsource-variable/manrope/files
 cp -r web/index.html web/app.css ../../web/public/logos "$w/assets"; cp "$fonts/manrope-latin-wght-normal.woff2" "$w/assets/latin.woff2"; cp "$fonts/manrope-latin-ext-wght-normal.woff2" "$w/assets/latin-ext.woff2"
 # for the website's pages (web/site): the stocks' logos as the website has them, and its typefaces
 cp -r web/site/logos "$w/assets/site-logos"
+for k in 400 500 600; do cp web/site/styles/dm-sans-latin-$k-normal.woff2 "$w/assets/dm-sans-$k.woff2"; done
+node site-css.mjs "$w/assets/site.css"
 v=node_modules/@fontsource-variable; for f in inter sora jetbrains-mono archivo-narrow; do cp $v/$f/files/$f-latin-wght-normal.woff2 "$w/assets/$f.woff2"; done
 for k in 400 500 600 700; do cp node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-$k-normal.woff2 "$w/assets/plex-$k.woff2"; done
 # "@/..." is how the website's own files name each other: here that is web/site. One React for the screens and for this page, even when apps/web has its own copy
-node_modules/.bin/esbuild web/main.jsx --alias:@=./web/site --loader:.webp=file --asset-names=sectors/[name] --alias:react=./node_modules/react --alias:react-dom=./node_modules/react-dom --bundle --minify --charset=utf8 --jsx=automatic --target=chrome87 --define:process.env.NODE_ENV='"production"' --define:process.env.NEXT_PUBLIC_LOGOS='"logos"' --outfile="$w/assets/app.js" --log-level=warning
+node_modules/.bin/esbuild web/main.jsx --alias:@=./web/site --loader:.js=jsx --loader:.webp=file --asset-names=sectors/[name] --alias:react=./node_modules/react --alias:react-dom=./node_modules/react-dom --bundle --minify --charset=utf8 --jsx=automatic --target=chrome87 --define:process.env.NODE_ENV='"production"' --define:process.env.NEXT_PUBLIC_LOGOS='"logos"' --outfile="$w/assets/app.js" --log-level=warning
 mkdir "$w/gen" "$w/stubs"; aapt package -m -J "$w/gen" -M AndroidManifest.xml -S "$w/res" -I $jar
 java8="-nowarn -source 8 -target 8 -Xlint:-options -bootclasspath $jar"
 javac $java8 -d "$w/stubs" stubs/android/webkit/*.java # classes that newer phones have and the android.jar here has not: not put into the app

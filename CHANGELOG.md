@@ -2,6 +2,13 @@
 
 ## 0.4.0 (in progress), one working app on the existing database, not deployed
 
+### Watchlist, Journal and News, three more pages with real data
+- **The website's pages Watchlist, Journal and News are in the AP app, below Sector Scope & Stocks.** They are the website's own pages on the same server: a stock added, a trade written or a note changed in the app is on the website too, and the other way round.
+- **Watchlist by touch:** the options of a list and the cross that removes a stock are always visible, and a stock is moved by its handle with one finger. On phones the name, the sector and the price fit next to each other. If the lists can't be loaded, the page says so instead of looking empty.
+- **Journal:** trades with photos, notes, day plans, reviews, setup, backup and the import of a broker's file. The phone asks where to save a backup or a table for Excel. The form for a trade, the broker's import and the charts by hour fit a phone.
+- **News:** the calendars and the live news. "Open source" opens the story in the phone's browser.
+- The back button closes what is open on these pages first. News of the demo trades no longer pops up over pages with real data; the bell keeps it.
+
 ### Sector Scope & Stocks, the first page with real data
 - **The website's page "Sector Scope & Stocks" is in the AP app, right below Overview.** It is the website's own page and it asks the same server, with the login of the app: the same sectors, stocks, numbers and logos, live every few seconds during market hours. After the market closes it shows the last session and says so.
 - **Every stock has its logo and its whole name on phones too**, from 320 px wide. The website leaves the logo out of its cards there.
@@ -9,7 +16,7 @@
 - When the server sleeps or the internet is gone, the last data stays with a line that says so, and the page goes on by itself. It never shows sample numbers.
 - "Export" copies the list for Excel or Google Sheets. On a tablet, the chart buttons of a stock open its page of the website in the browser.
 - **33 stock logos from the website:** 28 stocks that had letters, and the right pictures for BIOCON, BRITANNIA, HAL, PATANJALI and PNB. They show on every page.
-- All other pages still show demo data. How it works and how to add another page of the website: `apps/mobile/README.md`.
+- How it works and how to add another page of the website: `apps/mobile/README.md`. All pages that are not the website's still show demo data.
 
 ### A shorter menu
 - **Related pages are tabs of one page.** AP: Trades (Active, History, Analytics), Clients (Messages, Channels, Client List) and Settings (Workspace, Compliance), so 12 entries became 6. Client: Trades (Live, History), Chats (Channels, Personal Chat) and Account (My Account, My AP), so 9 became 5.

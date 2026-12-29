@@ -20,7 +20,7 @@
  *  user = { id, name, owner, mayPublish, choices }: `choices` are small display settings, kept with backend.keepChoice(name, value).
  *  start = { page, tradeId, channelId, clientId }: where a notification or a link leads.
  *  parts = { Security, Team, InviteByEmail, Support, Push }: screens that need a real account, see Account.jsx.
- *  pages = { SectorScope }: pages of the Trade Pulsar website, only where its server can be asked: see apps/mobile/apk/web/site.
+ *  pages = { SectorScope, Watchlist, Journal, News }: pages of the Trade Pulsar website, only where its server can be asked: see apps/mobile/apk/web/site.
  *  backend.isConnected() / watchConnection(fn) are optional: they drive the "Updates may be late" sign.
  *  load() and later updates may carry `market`: { instruments, holidays, openDays }, see configureMarket().
  *
@@ -38,6 +38,8 @@ const ICONS = {
   clients: [["path",{"d":"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"}],["path",{"d":"M16 3.128a4 4 0 0 1 0 7.744"}],["path",{"d":"M22 21v-2a4 4 0 0 0-3-3.87"}],["circle",{"cx":"9","cy":"7","r":"4"}]],
   inbox: [["path",{"d":"M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"}],["path",{"d":"M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"}]],
   sectors: [["path",{"d":"M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"}],["path",{"d":"M21.21 15.89A10 10 0 1 1 8 2.83"}]],
+  journal: [["path",{"d":"M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4"}],["path",{"d":"M2 6h4"}],["path",{"d":"M2 10h4"}],["path",{"d":"M2 14h4"}],["path",{"d":"M2 18h4"}],["path",{"d":"M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"}]],
+  news: [["path",{"d":"M15 18h-5"}],["path",{"d":"M18 14h-8"}],["path",{"d":"M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-4 0v-9a2 2 0 0 1 2-2h2"}],["rect",{"width":"8","height":"4","x":"10","y":"6","rx":"1"}]],
   market: [["path",{"d":"M3 3v16a2 2 0 0 0 2 2h16"}],["path",{"d":"m19 9-5 5-4-4-3 3"}]],
   bell: [["path",{"d":"M10.268 21a2 2 0 0 0 3.464 0"}],["path",{"d":"M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"}]],
   analytics: [["path",{"d":"M3 3v16a2 2 0 0 0 2 2h16"}],["path",{"d":"M18 17V9"}],["path",{"d":"M13 17V5"}],["path",{"d":"M8 17v-3"}]],
@@ -2388,6 +2390,9 @@ function ApApp({ state, apId }) {
   const nav = [
     { id: "home", label: "Overview", icon: "home", quick: true },
     ...(pages.SectorScope ? [{ id: "sectors", label: "Sector Scope & Stocks", icon: "sectors", site: true }] : []),
+    ...(pages.Watchlist ? [{ id: "watchlist", label: "Watchlist", icon: "star", site: true }] : []),
+    ...(pages.Journal ? [{ id: "journal", label: "Journal", icon: "journal", site: true }] : []),
+    ...(pages.News ? [{ id: "news", label: "News", icon: "news", site: true }] : []),
     { id: "publish", label: "Publish Trade", short: "Publish", icon: "publish", quick: true },
     { id: "active", label: "Trades", icon: "active", count: live.length, soft: true, quick: true, tabs: [{ id: "active", label: "Active", count: live.length, soft: true }, { id: "history", label: "History" }, { id: "analytics", label: "Analytics" }] },
     { id: "inbox", label: "Clients", icon: "clients", count: dmUnread + channelUnread + waiting, quick: true, tabs: [{ id: "inbox", label: "Messages", count: dmUnread }, { id: "channels", label: "Channels", count: channelUnread }, { id: "clients", label: "Client List", count: waiting }] },
@@ -2417,6 +2422,9 @@ function ApApp({ state, apId }) {
         </>
       )}
       {page === "sectors" && <pages.SectorScope />}
+      {page === "watchlist" && <pages.Watchlist />}
+      {page === "journal" && <pages.Journal />}
+      {page === "news" && <pages.News />}
       {page === "publish" && user?.mayPublish === false && <p className="tp-banner"><Icon name="lock" /> Only people the owner allows can publish trades. Ask {ap.name} to allow it under Settings, Team.</p>}
       {page === "publish" && user?.mayPublish !== false && <PublishTrade key={route.draftId || "new"} view={view} go={go} draft={view.trades.find((t) => t.id === route.draftId && t.status === "DRAFT")} />}
       {page === "active" && <ActiveTrades key={route.tab || "LIVE"} view={view} go={go} initialTab={route.tab} />}

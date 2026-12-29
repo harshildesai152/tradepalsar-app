@@ -13,8 +13,8 @@ Nothing in that backend was changed for it.
 
 - Nobody sees a page before the server has accepted their email and password (`apk/web/Login.jsx`, `main.jsx`).
 - The address of the backend is `api_host` in `apk/res/values/app.xml`. The app talks to nothing else.
-- **Sector Scope & Stocks**, below Overview in the AP app, is the website's page with the website's real data: see
-  "Pages of the website".
+- **Sector Scope & Stocks, Watchlist, Journal and News**, below Overview in the AP app, are the website's pages with the website's
+  real data: see "Pages of the website".
 - **Stock logos** are inside the APK: `apps/web/public/logos/<SYMBOL>.webp`, made from the website's `apps/frontend/public/logos`
   with `apps/web/scripts/make_logos.py`. The website is only read. A stock without a logo there shows its letters, as on the website.
   The script also writes `apk/web/site/logos`, the same pictures with their margins, for the website's pages.
@@ -29,27 +29,30 @@ Nothing in that backend was changed for it.
 
   The session, its renewal and the way back to the login page are handled there. Reading is repeated when the server is
   waking up. Anything that saves is sent once: if the answer gets lost, show the message of the error and let the person look.
-- Still to build when the first screen gets real data: chat files and documents open in a new tab, and the APK has no tabs.
+- Still to build when the chat gets real data: its files and documents open in a new tab, and the APK has no tabs.
 
 ### Pages of the website
-`apk/web/site/` holds the pages of the Trade Pulsar website that the app shows. So far there is one.
+`apk/web/site/` holds the pages of the Trade Pulsar website that the app shows: **Sector Scope & Stocks, Watchlist, Journal and News**.
+What they show and save is on the website's server, with the login of the app: the same lists, trades, notes and news here and there.
 
-- `components/sectorflux/SectorFlux.jsx`, `lib/sectorFlux.js`, `lib/market.js` and `components/ui/sector-logos/` are the website's
-  own files, unchanged, from its commit `4e0b9f5` (27 December 2026). Change them on the website, not here.
-- `SectorScope.jsx` does what `SectorScopeStructureDashboard.js` does on the website: it asks `/api/sector-flux` and
-  `/api/sector-flux/live` at the same pace, with the login of the app. `components/ui/*.jsx` are the website's two logo components
-  without Next and Tailwind.
-- The numbers always come from the server. A new design of the page on the website needs a new APK. From the folder of this repository:
+- **The website's own files, unchanged:** the pages, their helpers and their styles. `apk/copy-site.sh` lists and copies them;
+  `web/site/styles/COPIED_FROM` says from which commit. Change them on the website, not here. After a change of the design there:
 
   ```sh
-  S=../tradepalsar/apps/frontend/src; D=apps/mobile/apk/web/site
-  cp $S/components/sectorflux/SectorFlux.jsx $D/components/sectorflux/; cp $S/lib/sectorFlux.js $S/lib/market.js $D/lib/
-  cp $S/components/ui/sector-logos/* $D/components/ui/sector-logos/
+  cd apps/mobile/apk && ./copy-site.sh ../../../../tradepalsar   # the folder of the website's repository, which is only read
   ```
-- The app's general styles end at `.tp-site`, the frame of such a page. The general styles that the page gets on the website are in `apk/web/app.css`.
-  So is the one difference on phones: every stock has its logo and its whole name, where the website leaves the logo out and cuts long names.
-- It needs an Android System WebView of 2024 or later (version 123). An older one shows what to update.
-- For another page, add it to `PAGES` in `apk/web/main.jsx` and give it a line with `site: true` in `nav` of `ApApp`.
+
+  Then look at the pages and push: a new APK is built. New numbers and news need no new APK.
+- **The app's own files:** `SectorScope.jsx`, `Watchlist.jsx`, `Journal.jsx` and `News.jsx` put a page into the app. `lib/api.js` and
+  `store/useAuthStore.js` lead the website's requests through `web/api.js`. `components/ui/Sidebar.js` and `components/sectorscope/Header.js`
+  leave out the website's menu and bar. `components/ui/SectorLogo.jsx` is the website's without Next.
+- **Styles:** `apk/site-css.mjs` makes `site.css` from the website's Tailwind theme and `style.css`. It holds only inside `.tp-site`, the frame
+  of such a page, and the app's general styles end there. What is different in the app on purpose is in `apk/web/app.css`: on phones all logos and
+  names, prices and forms fit the screen, and what the website shows only under a mouse is always there.
+- **What only the app can do** is in `MainActivity.java`: save a file that a page has made (`tpFiles`: the Journal's backup and its tables for
+  Excel), choose several photos, open a link of the news in the phone's browser.
+- Sector Scope & Stocks needs an Android System WebView of 2024 (version 123), the other three of 2023 (version 111). An older one shows what to update.
+- For another page, add its files to `copy-site.sh`, put it into `PAGES` in `apk/web/main.jsx` and give it a line with `site: true` in `nav` of `ApApp`.
 
 ### Building it
 GitHub builds it on every push to `main` that changes it and puts it into **Releases > Trade Pulsar APK**.

@@ -2,11 +2,15 @@ package app.tradepulsar.demo;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.util.Base64;
+import android.webkit.JavascriptInterface;
 import android.webkit.CookieManager;
+import android.webkit.MimeTypeMap;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -19,6 +23,7 @@ import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -30,9 +35,11 @@ import java.util.List;
 public class MainActivity extends Activity {
     private static final String PAGES = "/_app/";
     private static final int PICK = 1;
+    private static final int SAVE = 2;
     private String host;
     private WebView web;
     private ValueCallback<Uri[]> picked;
+    private byte[] file; // waits until the person has chosen where to save it
     private long backAt = -10000;
     private boolean visible;
     private boolean gone;
@@ -55,6 +62,7 @@ public class MainActivity extends Activity {
         web.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
         web.setWebViewClient(new Pages());
         web.setWebChromeClient(new Files());
+        web.addJavascriptInterface(new Saver(), "tpFiles");
         setContentView(web);
         if (old != null) old.destroy();
         web.loadUrl("https://" + host + PAGES + "index.html");
@@ -96,9 +104,10 @@ public class MainActivity extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, String url) {
             if (url.startsWith("https://" + host + PAGES)) return false;
-            if (url.startsWith(getString(R.string.website))) { // the only other place that the app has links to
+            // A stock's page on the website, the source of a news story, NSE's own lists: never in here, always in the phone's browser
+            if (url.startsWith("https://") || url.startsWith("http://")) {
                 try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
                 } catch (ActivityNotFoundException noBrowser) {
                     // nothing on this phone can open it
                 }
@@ -125,7 +134,9 @@ public class MainActivity extends Activity {
                 if (type.contains("/")) types.add(type);
                 else if (type.equals(".pdf")) types.add("application/pdf");
             }
-            Intent intent = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            boolean several = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, several);
             if (!types.isEmpty()) intent.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
             try {
                 startActivityForResult(intent, PICK);
@@ -138,10 +149,57 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** The page makes a file (a backup of the journal, a table for Excel): the person chooses where the phone keeps it. */
+    private final class Saver {
+        @JavascriptInterface
+        public void save(final String name, String base64) {
+            final byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    file = bytes;
+                    String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(name.lastIndexOf('.') + 1));
+                    try {
+                        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType(type == null ? "application/octet-stream" : type).putExtra(Intent.EXTRA_TITLE, name), SAVE);
+                    } catch (ActivityNotFoundException none) {
+                        file = null;
+                        say("This phone has no app to save a file.");
+                    }
+                }
+            });
+        }
+    }
+
+    private void write(Uri place) {
+        try (OutputStream out = getContentResolver().openOutputStream(place)) {
+            out.write(file);
+            say("File saved.");
+        } catch (IOException | RuntimeException failed) {
+            say("The file could not be saved. Please try again.");
+        }
+    }
+
+    private void say(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+    }
+
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
+        if (code == SAVE) {
+            if (result != RESULT_OK || data == null || data.getData() == null) say("The file was not saved.");
+            else write(data.getData()); // without the file (Android had closed the app meanwhile) this says that it failed
+            file = null;
+        }
         if (code != PICK || picked == null) return;
-        picked.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+        ClipData several = result == RESULT_OK && data != null ? data.getClipData() : null;
+        if (several == null) {
+            picked.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+        } else {
+            Uri[] all = new Uri[several.getItemCount()];
+            for (int i = 0; i < all.length; i++) all[i] = several.getItemAt(i).getUri();
+            picked.onReceiveValue(all);
+        }
         picked = null;
     }
 
